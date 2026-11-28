@@ -1,12 +1,13 @@
 # Egypt's Nile Food at 200%, 175% and 150%: paired census with held-out seeds
 
-2026-11-28. Measurement only: no rule, AI, default or pin change, and no rules bump. For issue #439 (Nile Food from 200% to 150%), which asks for a paired 150% against 200% comparison. Reports, all on master `0d54a50e` (rules 67): `docs/sim-results/2026-11-28-census-nile200-main.md`, `-nile175-main.md`, `-nile150-main.md`, `-nile200-heldout.md`, `-nile175-heldout.md`, `-nile150-heldout.md`.
+2026-11-28. Measurement only: no rule, AI, default or pin change, and no rules bump. Historical rules 67 evidence from scripted Hard AI in every seat: it is not a validation of rules 68 or 69, and it does not select a shipping value. For issue #439 (Nile Food from 200% to 150%), which asks for a paired 150% against 200% comparison. Reports, all on master `0d54a50e` (rules 67): `docs/sim-results/2026-11-28-census-nile200-main.md`, `-nile175-main.md`, `-nile150-main.md`, `-nile200-heldout.md`, `-nile175-heldout.md`, `-nile150-heldout.md`.
 
 - **Why:** the rules 67 census (`28-census-eleven-factions-rules67.md`) read 11.1 best/worst with Egypt at 35.5%, on one seed range, with held-out seeds not run. Issue #439 proposes 150% and cannot land until #426 merges, but the lever it changes already exists as a rules experiment (`--rules-experiment egypt-nile-food=N`, `crates/core/src/experiments.rs`), so the effect can be measured now without touching the default.
 - **Design:** the census design unchanged (`--all-factions`, 8 Hard seats, 2,112 games, 1,536 seats per faction), three arms (200%, the default, with no flag; 175%; 150%) on two seed ranges: the census seeds 9311003 to 9313114 and held-out seeds 9411003 to 9413114, never run before. Within a range every arm plays the same seeds and rosters, so each change is paired per game. 12,672 games, 0 panics, 0 stalls, about 31 minutes an arm on 8 cores.
 - **Run:** `cargo run --release -p legatum-sim -- --players 8 --difficulty hard --all-factions --games 2112 --seed 9311003 --label census-nile200-main`; add `--rules-experiment egypt-nile-food=175` or `=150` for the other arms; `--seed 9411003` for the held-out range.
 - **Paired change:** per faction, the mean over the 1,536 games that seat it of (won in the arm) minus (won at 200%) on the same seed, with a 95% percentile bootstrap interval over games (4,000 resamples). Win rate intervals are 95% Wilson.
-- **Master moved during the run** (`0d54a50e` to `6c5e57d3`); the only change under `crates/` in between is the `rush_ladder` example (#446), which these runs do not use.
+- **Inputs and scripts:** the six compact per-game files the analysis reads (seed, roster, winners, and each seat's city, population and capture fields; about 300 KB each, gzip), `extract.py` (runner JSON to compact file), `analyze.py` (rates, intervals, paired changes, Egyptian seat means), `charts.py`, `summary.json` and `SHA256SUMS` are pinned at [`12127e0`](https://github.com/chase-cog-ai/legatum/tree/12127e06c9c0d8649c95f222211e7bdbacc8112b). `sha256sum -c SHA256SUMS && gunzip -k *.gz && python3 analyze.py` rewrites `summary.json` byte for byte (standard library only, fixed bootstrap seed).
+- **Master moved during the run** (`0d54a50e` to `6c5e57d3`); the only change under `crates/` in between is the `rush_ladder` example (#446), which these runs do not use. Master has since moved to rules 68 (#426, pillaging); none of these games were played on it.
 
 ## Census seeds (9311003 to 9313114)
 
@@ -50,19 +51,28 @@ Win rate per seat (wins); even is 12.5%.
 | Median end turn | 244 | | 248 | | 247 | |
 | City captures per game | 25.7 | | 25.9 | | 25.2 | |
 
-## What it says
+## What was observed
 
-- **The rules 67 census holds on held-out seeds.** At the default Egypt wins 37.7% and 37.2%, Rome 4.0% and 3.4%, best/worst 9.3 and 11.0. (The census itself read 35.5% and 3.2% on `7c9bb07b`; master has changed since.) Rome and the Mongols are the bottom two in both ranges.
-- **150% overshoots.** Egypt falls to 6.1% and 5.9% (paired −31.6 pp and −31.3 pp), level with Rome and the Mongols at the bottom; on the held-out range Egypt is the worst faction. Best/worst is 3.7 and 3.1, now Celts or Athens over Rome or Egypt.
-- **175% puts Egypt in the pack.** 15.8% and 18.9% (paired −21.9 pp and −18.3 pp): second on the census seeds (Celts 18.9%, then Germany 15.7% and Athens 15.5%) and first on the held-out seeds (Celts 16.7%). Best/worst is 4.3 and 3.8. The two ranges disagree on Egypt by 3.1 points here (intervals 14.1 to 17.7 and 17.0 to 20.9), more than at 200% or 150%.
+Every line below is an outcome of this configuration: rules 67, the scripted Hard AI as it stood at `0d54a50e` in all eight seats, these two seed ranges.
+
+- **The rules 67 census holds on held-out seeds.** At the default Egypt wins 37.7% and 37.2%, Rome 4.0% and 3.4%, best/worst 9.3 and 11.0. (The census itself read 35.5% and 3.2% on `7c9bb07b`; master has changed since.) At the default Rome and the Mongols are the bottom two in both ranges.
+- **At 150% Egypt is at the bottom.** Egypt falls to 6.1% and 5.9% (paired −31.6 pp and −31.3 pp), level with Rome and the Mongols: second from last on the census seeds (Rome 88 wins, Egypt 94, Mongols 101) and last on the held-out seeds (Egypt 90, Rome 91, Mongols 106). Best/worst is 3.7 and 3.1, now Celts or Athens over Rome or Egypt.
+- **At 175% Egypt is among the leaders.** 15.8% and 18.9% (paired −21.9 pp and −18.3 pp): second on the census seeds (Celts 18.9%, then Germany 15.7% and Athens 15.5%) and first on the held-out seeds (Celts 16.7%). Best/worst is 4.3 and 3.8. The two ranges disagree on Egypt by 3.1 points here (intervals 14.1 to 17.7 and 17.0 to 20.9), more than at 200% or 150%.
 - **The lever is steep:** 0.7 to 0.9 points of Egypt win rate per point of Food from 200% to 175%, 0.4 to 0.5 from 175% to 150%. A 25-point step moves Egypt by more than the whole spread among the other ten factions.
-- **Why Egypt falls so far (Egyptian seats, census seeds, 200% / 175% / 150%):** cities at turn 50 3.95 / 3.49 / 2.99, at turn 100 5.83 / 5.10 / 4.27; cities captured per seat 7.8 / 5.4 / 3.1; final population 70.6 / 39.6 / 20.3; eliminated 15.5% / 24.8% / 34.6%. Food is Egypt's Production too (surplus Food builds everything), so the multiplier cuts growth, building and army at once. Held-out seeds read the same (eliminated 16.8% / 25.5% / 36.9%).
-- **Egypt's lost wins go mostly to the middle.** At 150% nine factions gain 1.7 to 5.3 points on the census seeds; the Mongols' change is inside noise in both ranges (+0.8 and +1.0 pp, intervals include 0) and Rome gains 1.7 and 2.5. No Nile setting fixes Rome (3.4% to 5.9%) or the Mongols (5.5% to 7.0%), and without Egypt the spread stays 3.0 to 4.4.
-- **Pillar 8's 1.5x is not met in any arm.** The Nile lever removes Egypt as the outlier; the rest of the gap is Rome and the Mongols, which is AI work (Rome reached its goal in 2.4% of seats at the default and its Colonia stood in 0 of 1,536 in every arm).
+- **What changes for Egyptian seats (census seeds, census seeds, 200% / 175% / 150%):** cities at turn 50 3.95 / 3.49 / 2.99, at turn 100 5.83 / 5.10 / 4.27; cities captured per seat 7.8 / 5.4 / 3.1; final population 70.6 / 39.6 / 20.3; eliminated 15.5% / 24.8% / 34.6%. Held-out seeds read the same (eliminated 16.8% / 25.5% / 36.9%).
+- **Egypt's lost wins go mostly to the middle.** At 150% nine factions gain 1.7 to 5.3 points on the census seeds; the Mongols' change is inside noise in both ranges (+0.8 and +1.0 pp, intervals include 0) and Rome gains 1.7 and 2.5. Across all six arms Rome wins 3.4% to 5.9% and the Mongols 5.5% to 7.0%; they are the bottom two in the four 200% and 175% arms; in both 150% arms the bottom three are Egypt, Rome and the Mongols (order above). Without Egypt the spread is 3.0 to 4.4.
+- **Pillar 8's 1.5x is not met in any arm.** At 175% and 150% Egypt is no longer the top outlier and the remaining spread is between the leaders and Rome and the Mongols. This run does not identify the cause of that spread.
 - **Game shape barely moves:** median end turn 245 / 249 / 249 and 244 / 248 / 247; city captures per game 25.7 / 26.3 / 25.4 and 25.7 / 25.9 / 25.2.
+
+## Hypotheses, not findings
+
+- **AI adaptation.** The Hard Egyptian AI was tuned at 200% (`egypt_peace_army`, #322 took Egypt from 14.6% to 37.0% on rules 64). Part of Egypt's fall at 175% and 150% may be that AI playing a 200% plan with less Food, not the rule itself. A fixed-policy comparison cannot separate the two; re-tuning the Egyptian AI at the candidate value and re-measuring would.
+- **Mechanism.** Food is also Egypt's Production (surplus Food builds everything), which would explain cities, captures and population falling together. Not isolated here.
+- **Rome and the Mongols.** Whether their low win rates are AI play, faction rules or both is not tested by this run.
 
 ## Limits
 
-- Scripted Hard in every seat; no human-seat or designer-seat measurement. The Hard Egyptian AI was tuned at 200% (`egypt_peace_army`, #322 took Egypt from 14.6% to 37.0% on rules 64), so part of the fall at 150% may be the AI playing a 200% plan with less Food; this run cannot separate that from the rule.
+- Scripted Hard in every seat; no human-seat or designer-seat measurement.
+- Rules 67 only. Rules 68 (#426) and later change outcomes, so these numbers are not a validation of the +50% value on rules 68 or 69, and are not a replacement for the paired sim #439 asks for at the version it ships on.
 - Only three points on the lever; nothing between 150% and 175% or 175% and 200% was run.
-- No recommendation is made here on which value #439 should ship; that is the designer's call.
+- No recommendation is made here on which value #439 should ship, and nothing here argues against the maintainer's chosen +50%; that is the designer's call.

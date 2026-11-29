@@ -70,7 +70,7 @@ Gene on against gene off, same seeds:
 ## Reproduce
 
 Built from commit `d9fea785a389f271149e52bf2c7f9739561116c7` (master `7c1711d5` plus the
-trace). About 35 minutes per block on 8 cores.
+trace).
 
 ```sh
 cargo build --release -p legatum-sim --example rush_ladder

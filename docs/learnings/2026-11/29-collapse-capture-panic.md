@@ -7,11 +7,13 @@ Turn resolution panicked (`no entry found for key`, `rules/movement.rs`, the
 
 1. A unit took a Byzantine capital, so the fall of Constantinople handed every
    other Byzantine city to that captor through the ordinary capture path.
-2. A third empire's melee unit had entered one of those other cities in the same
-   step, with its own capture of that city queued under a higher unit ID.
+2. A melee unit of a third empire at War with that captor had entered one of those
+   other cities in the same step, with its own capture of that city queued under a
+   higher unit ID.
 
-The ordinary capture path destroys hostile military on the captured city's tile.
-The third empire's unit was on that tile, so the collapse destroyed it, and the
+The ordinary capture path destroys military hostile to the captor on the captured
+city's tile. The third empire's unit was hostile to the captor and on that tile, so
+the collapse destroyed it, and the
 loop then read the dead unit's owner with `state.units[unit]`.
 
 ## How it was found
@@ -41,7 +43,7 @@ used to panic. No `RULES_VERSION` bump and no re-pinned tapes.
 
 ## Limit
 
-This does not judge whether the third empire's unit should die. That is the
+This does not judge whether a hostile third empire's unit should die. That is the
 existing capture rule applied to a simultaneous arrival; the rules reference now
 says so. Which empire gets the city still depends on unit ID order, as for any
 two captures in one step.

@@ -589,7 +589,7 @@ fn play(
         row["assembly_capture"] = json!({
             "stages": funnel.stages,
             "attacking": funnel.attacking,
-            "zero_hp": funnel.zero_hp.iter().map(|z| json!([z.turn, z.stage])).collect::<Vec<_>>(),
+            "zero_hp": funnel.zero_hp.iter().map(|z| json!([z.turn, z.player.0, z.target.0, z.stage])).collect::<Vec<_>>(),
             "standings": state.players.iter().filter(|p| !p.id.is_barbarian()).map(|p| json!([
                 state.cities_of(p.id).count(),
                 scoring::vp_total(&state, p.id),

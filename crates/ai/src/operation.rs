@@ -649,7 +649,7 @@ impl Planner<'_> {
                 } else {
                     7
                 };
-                crate::assembly_trace::waiting(stage, v.turn);
+                crate::assembly_trace::waiting(stage, v.turn, v.me, target);
             }
             // An assembling army can occupy its defeated target without launching the assault.
             if self.decisions.operation_assembly_capture != 0
@@ -939,6 +939,67 @@ mod tests {
                 .any(|o| matches!(o, Order::DeclareWar { .. }))
         );
         p.orders
+    }
+
+    #[test]
+    fn assembly_trace_counts_stages_without_changing_orders() {
+        let v = capture_view();
+        let untraced = [capture_orders(&v, 0), capture_orders(&v, 1)];
+        assert_eq!(
+            crate::assembly_trace::take().stages,
+            [0; 8],
+            "off by default"
+        );
+        crate::assembly_trace::enable();
+        let traced = [capture_orders(&v, 0), capture_orders(&v, 1)];
+        assert_eq!(untraced, traced);
+        // The capture is available in both gene arms.
+        let funnel = crate::assembly_trace::take();
+        assert_eq!(funnel.stages, [0, 0, 0, 0, 0, 0, 0, 2]);
+        assert_eq!(funnel.zero_hp.len(), 2);
+        let stage = |v: &PlayerView| {
+            capture_orders(v, 0);
+            let stages = crate::assembly_trace::take().stages;
+            assert_eq!(stages.iter().sum::<u64>(), 1);
+            stages.iter().position(|n| *n == 1).unwrap()
+        };
+        let mut healthy = v.clone();
+        healthy
+            .cities
+            .iter_mut()
+            .find(|c| c.id == CityId(2))
+            .unwrap()
+            .hp = 1;
+        assert_eq!(stage(&healthy), 3);
+        let mut unseen = v.clone();
+        unseen
+            .cities
+            .iter_mut()
+            .find(|c| c.id == CityId(2))
+            .unwrap()
+            .visible = false;
+        assert_eq!(stage(&unseen), 2);
+        let mut occupied = v.clone();
+        let defender = ViewBuilder::new(40, 20)
+            .unit(99, ENEMY, UnitKind::Spearman, off(18, 5))
+            .build()
+            .units
+            .remove(0);
+        occupied.units.push(defender);
+        assert_eq!(stage(&occupied), 4);
+        let mut distant = v.clone();
+        distant
+            .units
+            .iter_mut()
+            .find(|u| u.id == UnitId(1))
+            .unwrap()
+            .pos = off(10, 5);
+        assert_eq!(stage(&distant), 5);
+        let mut peace = v.clone();
+        for relation in &mut peace.diplomacy.relations {
+            relation.state = RelationState::Peace;
+        }
+        assert_eq!(stage(&peace), 1);
     }
 
     #[test]

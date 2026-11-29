@@ -2,6 +2,7 @@
 //! behind gene `operation_assembly_capture` (`operation.rs`). Off unless a measurement
 //! (`crates/sim/examples/rush_ladder.rs --assembly-trace 1`) turns it on for its thread; it
 //! never changes an order and it counts the same way whatever the gene's value.
+use legatum_core::{CityId, PlayerId};
 use std::cell::RefCell;
 
 /// The deepest precondition one waiting operation satisfied on one seat-turn. Each stage
@@ -21,6 +22,8 @@ pub const STAGES: [&str; 8] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZeroHp {
     pub turn: u32,
+    pub player: PlayerId,
+    pub target: CityId,
     pub stage: usize,
 }
 
@@ -58,12 +61,17 @@ pub(crate) fn enabled() -> bool {
     LOG.with(|l| l.borrow().is_some())
 }
 
-pub(crate) fn waiting(stage: usize, turn: u32) {
+pub(crate) fn waiting(stage: usize, turn: u32, player: PlayerId, target: CityId) {
     LOG.with(|l| {
         if let Some(f) = l.borrow_mut().as_mut() {
             f.stages[stage] += 1;
             if stage >= 4 {
-                f.zero_hp.push(ZeroHp { turn, stage });
+                f.zero_hp.push(ZeroHp {
+                    turn,
+                    player,
+                    target,
+                    stage,
+                });
             }
         }
     });

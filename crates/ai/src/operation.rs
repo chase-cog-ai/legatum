@@ -601,6 +601,7 @@ impl Planner<'_> {
             self.campaign_withdraw.retain(|id| !op.roster.contains(id));
         }
         if phase != Phase::Assemble && declared {
+            crate::assembly_trace::attacking();
             // A coordinated assault first (it storms a city at 0 HP), then each unit strikes.
             self.operation_assault(&active, pos);
             for u in self.free(&active) {
@@ -611,6 +612,45 @@ impl Planner<'_> {
                 }
             }
         } else {
+            if crate::assembly_trace::enabled() {
+                // Diagnostics: the same preconditions as the capture below, one at a time.
+                let adjacent: Vec<_> = self
+                    .free(&active)
+                    .into_iter()
+                    .filter(|u| {
+                        u.military
+                            && u.pos.distance(pos) == 1
+                            && data::attacks_in_melee(u.kind)
+                            && !data::is_aircraft(u.kind)
+                    })
+                    .collect();
+                let stage = if phase != Phase::Assemble {
+                    0
+                } else if !at_war {
+                    1
+                } else if v.team_of(city.owner) != against
+                    || !city.visible
+                    || !v.tile(pos).is_some_and(|t| t.visible)
+                {
+                    2
+                } else if city.hp != 0 {
+                    3
+                } else if v.units.iter().any(|e| e.pos == pos && e.military) {
+                    4
+                } else if adjacent.is_empty() {
+                    5
+                } else if !adjacent.iter().any(|u| {
+                    !(city.occupation_lock.is_some()
+                        && (self.rome_recruit_captures() || self.colonia_reserved(u)))
+                        && self.reaches_this_turn(u, pos)
+                        && !self.too_risky(u, pos)
+                }) {
+                    6
+                } else {
+                    7
+                };
+                crate::assembly_trace::waiting(stage, v.turn);
+            }
             // An assembling army can occupy its defeated target without launching the assault.
             if self.decisions.operation_assembly_capture != 0
                 && phase == Phase::Assemble

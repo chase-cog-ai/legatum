@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trailing-science paired measurement: raw rows -> compact per-game table -> results.
 
-  analyze.py compact RAW_DIR   # raw/*.jsonl from run.sh -> games.csv.gz + raw.sha256
+  analyze.py compact RAW_DIR   # raw/*.jsonl from run.sh, checked against raw.sha256 -> games.csv.gz
   analyze.py report            # games.csv.gz -> summary.json, tables.md, charts/*.png
   analyze.py tables            # summary.json -> tables.md only
 
@@ -25,11 +25,16 @@ def compact(raw_dir):
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
     w.writerow(HEAD)
-    sums = []
+    # The committed manifest is the reference and is never rewritten: a replay that does not
+    # reproduce the measured rows stops here.
+    want = dict(reversed(line.split("  ")) for line in
+                (HERE / "raw.sha256").read_text().splitlines())
     for block in BLOCKS:
         path = raw_dir / f"{block}.jsonl"
         data = path.read_bytes()
-        sums.append(f"{hashlib.sha256(data).hexdigest()}  {block}.jsonl")
+        got = hashlib.sha256(data).hexdigest()
+        if got != want[f"{block}.jsonl"]:
+            sys.exit(f"{path}: sha256 {got} does not match raw.sha256; nothing written")
         for line in data.decode().splitlines():
             r = json.loads(line)
             if r.get("panicked"):
@@ -47,7 +52,6 @@ def compact(raw_dir):
     with open(HERE / "games.csv.gz", "wb") as fh:
         with gzip.GzipFile(fileobj=fh, mode="wb", mtime=0, filename="") as gz:
             gz.write(out.getvalue().encode())
-    (HERE / "raw.sha256").write_text("\n".join(sums) + "\n")
 
 
 def load():

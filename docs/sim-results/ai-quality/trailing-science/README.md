@@ -30,17 +30,21 @@ python3 docs/sim-results/ai-quality/trailing-science/analyze.py report
 cargo test --release -p legatum-sim --example trailing_science
 ```
 
-`run.sh` does not build the checkout it is run from. It checks the engine commit above out into
-its own worktree (`target/trailing-science-src`), copies the runner in, stops if the runner's
-SHA-256 is not the one above, builds there with `--locked`, plays the games, and ends with
-`sha256sum -c raw.sha256` against the committed manifest. If the runner on the current branch has
-changed since, restore the measured one first:
+`run.sh` does not build the checkout it is run from, and it never reuses a worktree. Every run
+checks the engine commit above out into a new, empty directory under `$TMPDIR`, copies the runner
+in, and stops unless that tree is exactly the engine commit plus the runner with the SHA-256
+above (no other changed, untracked or ignored file). It also stops if a `.cargo` configuration
+sits in a directory above the new tree, and it builds with `--locked` and with the compiler
+flag and wrapper environment variables unset. The user's own Cargo home and installed toolchain
+still apply. It then plays the games, ends with `sha256sum -c raw.sha256` against the committed
+manifest, and removes the tree it made. Existing worktrees are left as they are. If the runner
+on the current branch has changed since, restore the measured one first:
 `git fetch origin refs/pull/575/head && git checkout 0ad64e2fb147ee17ec3bbec8bd69837a0c4d5eb5 -- crates/sim/examples/trailing_science.rs`.
 
 `compact` checks the raw files against the committed `raw.sha256` again and writes nothing if one
 differs. Nothing in this directory rewrites `raw.sha256`.
 
-`run.sh` took about 33 minutes on 8 cores; `report` takes about 2 minutes.
+`run.sh` took about 45 minutes on 8 cores, the build included; `report` takes about 2 minutes.
 
 ## Files
 

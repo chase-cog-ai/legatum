@@ -55,8 +55,7 @@ def knowledge(upto, path):
 def outcomes(path):
     metrics = [("win_pct", "Win rate (points)"), ("vp_share_pct", "VP share (points)"),
                ("eliminated_pct", "Eliminated (points)"), ("cities_lost", "Cities lost"),
-               ("cities_taken", "Cities taken"), ("end_cities", "Cities at the end"),
-               ("scouts_lost", "Scouts lost")]
+               ("cities_taken", "Cities taken"), ("end_cities", "Cities at the end")]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharey=True)
     for ax, (block, title) in zip(axes, BLOCKS):
         for i, (key, label) in enumerate(metrics):

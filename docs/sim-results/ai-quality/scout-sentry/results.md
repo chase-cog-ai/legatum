@@ -39,17 +39,23 @@ Observed, measured seat only, `off` minus `on` (95% seed-bootstrap interval):
 - Scout-turns spent parked fell from 9.64% to 6.22% (-3.42, -5.21 to -1.62) and from 8.28%
   to 6.10% (-2.18, -3.86 to -0.44).
 - The seat's own view held more of the map at every checkpoint in both blocks. At turn 120:
-  25.40% against 31.02% explored (+5.62, +4.52 to +6.73) and 24.77% against 30.13% held out
-  (+5.36, +4.21 to +6.55).
+  25.40% against 31.02% explored (+5.62, +4.51 to +6.77) and 24.77% against 30.13% held out
+  (+5.36, +4.20 to +6.53).
 - It also held more of the rivals' cities at every checkpoint in both blocks. At turn 120:
-  39.86% against 49.13% of rival cities known (+9.27, +6.69 to +11.86) and 41.29% against
-  50.42% held out (+9.13, +6.37 to +11.84).
+  39.86% against 49.13% of rival cities known (+9.27, +6.67 to +11.86) and 41.29% against
+  50.42% held out (+9.13, +6.38 to +11.89).
 - No game-result measure moved outside its interval in either block. Wins: 54 against 60 of
-  299 (+2.01 points, -2.34 to +6.69) and 36 against 35 of 300 (-0.33, -4.00 to +3.33).
-  Eliminations: +3.68 points (-1.67 to +9.36) and +1.00 (-4.67 to +6.67). Cities lost:
-  -0.06 (-0.45 to +0.33) and +0.15 (-0.21 to +0.51). Final VP share: -0.56 points (-2.26 to
-  +1.12) and -0.47 (-2.07 to +1.12). Every one of these intervals includes 0.
-- Scouts lost: -0.10 (-0.26 to +0.06) and -0.13 (-0.31 to +0.05); both include 0.
+  299 (+2.01 points, -2.34 to +6.35) and 36 against 35 of 300 (-0.33, -4.00 to +3.33).
+  Eliminations: +3.68 points (-2.01 to +9.36) and +1.00 (-4.67 to +6.67). Cities lost:
+  -0.06 (-0.44 to +0.33) and +0.15 (-0.22 to +0.51). Final VP share: -0.56 points (-2.24 to
+  +1.15) and -0.47 (-2.02 to +1.14). Every one of these intervals includes 0.
+- Eight of the 1,198 analysed games reached the 500-turn cap with no winner and count as not
+  won: primary `on` seed 52438, held-out `on` seeds 152472, 152601, 152638 and 152656, and
+  held-out `off` seeds 152428, 152454 and 152536. Their final VP share and city counts are
+  taken at turn 500.
+- Scout losses are not reported. The runner sees a seat's Scouts only when that seat plans
+  its turn, so it would miss a Scout removed in the last resolution or with an eliminated
+  seat.
 
 ## What this does and does not show
 
@@ -59,8 +65,8 @@ Observed, measured seat only, `off` minus `on` (95% seed-bootstrap interval):
 - It does not show that turning sentry off is better or worse. The duty exists to see an
   attack coming, and the results that would show its value (cities lost, eliminations, wins)
   have intervals that include 0 in both directions. A 300-pair block cannot exclude a win-rate
-  change of about 4 to 7 points either way.
-- More cities in view did not come with more cities taken (-0.20, -0.72 to +0.32 and -0.16,
+  change of about 4 to 6 points either way.
+- More cities in view did not come with more cities taken (-0.20, -0.74 to +0.31 and -0.16,
   -0.56 to +0.23). Nothing here says the extra knowledge was used.
 - All six seats are scripted Hard. The post exists to see an approaching army early
   (`intel_tests.rs::sentry_sees_four_turn_approach_and_triggers_early_defense`); this run
@@ -94,10 +100,10 @@ The single crashed game: `scout_sentry --arm off:sentry=0 --games 1 --seed 52561
 
 | File | SHA-256 |
 | --- | --- |
-| `primary.jsonl.gz` (committed: 600 rows, one per game, the runner's whole output) | `576d16270be096066e3fa6b24a026d3facb693df25cc502bd404b48bc885ef5a` |
-| `heldout.jsonl.gz` (committed: 600 rows) | `531a0466c12c71ecf3ad635f4af6d7f8c3b9b671b461b6ff60cc326a7f925941` |
-| `primary.jsonl` (uncompressed) | `b582217e9c85edd20475d97d99cdaa63d91f4b9dab48670c36d8c722d242381a` |
-| `heldout.jsonl` (uncompressed) | `879213e4f4428442f67b709b60b616a90387c63648c4d53430b1aa48724a6d45` |
+| `primary.jsonl.gz` (committed: 600 rows, one per game, the runner's whole output) | `30ac6d840bf51ca38a87575f594642e2e6f6fcda12c148aed8088959fa0b1676` |
+| `heldout.jsonl.gz` (committed: 600 rows) | `9a64621e5bd6306d8d6d92dcbdd90ce557786e28f6e29c3a15180587ffcef5df` |
+| `primary.jsonl` (uncompressed) | `3db843c3e0c72f6b1db52da67cd9b458a048dd4d9f2d2dab679571e85683c3b8` |
+| `heldout.jsonl` (uncompressed) | `5ffab98044932c55331da89a713ecfdb854fd02ab993217fbb453083d52a5fdb` |
 
 Each row holds the arm, seed, measured seat and its faction, the final state hash, end turn,
 result, VP, city and Scout counts, `rival_first_known` (turn each rival's first city entered
@@ -118,39 +124,38 @@ The tables below are the unedited output of `analyze.py --md`. Differences are `
 | Scout-turns in a skip streak of 10+ turns (%) | 299 | 9.64 | 6.22 | -3.42 | -5.21 to -1.62 | 60 / 119 |
 | Longest skip streak (turns) | 299 | 12.37 | 10.59 | -1.79 | -3.91 to +0.47 | 90 / 170 |
 | Scouts owned over the game | 299 | 2.41 | 2.38 | -0.03 | -0.19 to +0.13 | 81 / 86 |
-| Scouts lost | 299 | 2.14 | 2.04 | -0.10 | -0.26 to +0.06 | 79 / 98 |
-| Rivals with a city ever seen (of 5) | 299 | 3.80 | 3.99 | +0.18 | +0.08 to +0.28 | 75 / 33 |
-| Cities lost | 299 | 3.68 | 3.62 | -0.06 | -0.45 to +0.33 | 111 / 111 |
-| Cities taken | 299 | 3.91 | 3.71 | -0.20 | -0.72 to +0.32 | 101 / 116 |
-| Cities at the end | 299 | 5.12 | 5.01 | -0.11 | -0.72 to +0.52 | 99 / 101 |
-| Eliminated (%) | 299 | 37.46 | 41.14 | +3.68 | -1.67 to +9.36 | 42 / 31 |
-| Won (%) | 299 | 18.06 | 20.07 | +2.01 | -2.34 to +6.69 | 26 / 20 |
-| Share of all VP at the end (%) | 299 | 17.12 | 16.57 | -0.56 | -2.26 to +1.12 | 107 / 117 |
+| Rivals with a city ever seen (of 5) | 299 | 3.80 | 3.99 | +0.18 | +0.08 to +0.29 | 75 / 33 |
+| Cities lost | 299 | 3.68 | 3.62 | -0.06 | -0.44 to +0.33 | 111 / 111 |
+| Cities taken | 299 | 3.91 | 3.71 | -0.20 | -0.74 to +0.31 | 101 / 116 |
+| Cities at the end | 299 | 5.12 | 5.01 | -0.11 | -0.72 to +0.51 | 99 / 101 |
+| Eliminated (%) | 299 | 37.46 | 41.14 | +3.68 | -2.01 to +9.36 | 42 / 31 |
+| Won (%) | 299 | 18.06 | 20.07 | +2.01 | -2.34 to +6.35 | 26 / 20 |
+| Share of all VP at the end (%) | 299 | 17.12 | 16.57 | -0.56 | -2.24 to +1.15 | 107 / 117 |
 
 ### At fixed turns (pairs where the seat is alive in both games)
 
 | Turn, measure | Pairs | Sentry on | Sentry off | Off minus on | 95% interval | Pairs higher / lower with off |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| 40: Map explored (%) | 271 | 16.16 | 18.63 | +2.47 | +2.03 to +2.93 | 171 / 24 |
-| 40: Rivals with a known city (%) | 271 | 37.85 | 43.32 | +5.47 | +3.78 to +7.23 | 64 / 14 |
-| 40: Rival cities known (%) | 271 | 24.38 | 29.92 | +5.53 | +4.20 to +7.01 | 103 / 27 |
+| 40: Map explored (%) | 271 | 16.16 | 18.63 | +2.47 | +2.02 to +2.94 | 171 / 24 |
+| 40: Rivals with a known city (%) | 271 | 37.85 | 43.32 | +5.47 | +3.82 to +7.23 | 64 / 14 |
+| 40: Rival cities known (%) | 271 | 24.38 | 29.92 | +5.53 | +4.19 to +6.93 | 103 / 27 |
 | 40: Own cities | 271 | 2.54 | 2.57 | +0.03 | -0.04 to +0.11 | 33 / 22 |
-| 80: Map explored (%) | 262 | 21.72 | 26.83 | +5.11 | +4.24 to +6.02 | 195 / 46 |
-| 80: Rivals with a known city (%) | 262 | 57.42 | 65.73 | +8.30 | +5.41 to +11.27 | 97 / 36 |
-| 80: Rival cities known (%) | 262 | 34.16 | 43.77 | +9.61 | +7.33 to +11.83 | 179 / 48 |
-| 80: Own cities | 262 | 4.29 | 4.26 | -0.03 | -0.19 to +0.13 | 73 / 76 |
-| 120: Map explored (%) | 257 | 25.40 | 31.02 | +5.62 | +4.52 to +6.73 | 190 / 57 |
-| 120: Rivals with a known city (%) | 257 | 66.09 | 74.66 | +8.57 | +5.74 to +11.44 | 102 / 43 |
-| 120: Rival cities known (%) | 257 | 39.86 | 49.13 | +9.27 | +6.69 to +11.86 | 167 / 78 |
-| 120: Own cities | 257 | 5.33 | 5.29 | -0.04 | -0.27 to +0.19 | 90 / 94 |
-| 160: Map explored (%) | 233 | 28.63 | 34.93 | +6.30 | +5.02 to +7.57 | 169 / 59 |
-| 160: Rivals with a known city (%) | 233 | 69.83 | 79.45 | +9.62 | +6.40 to +12.93 | 100 / 39 |
-| 160: Rival cities known (%) | 233 | 42.85 | 54.46 | +11.61 | +8.63 to +14.54 | 162 / 64 |
-| 160: Own cities | 233 | 6.47 | 6.31 | -0.16 | -0.52 to +0.19 | 95 / 99 |
-| 200: Map explored (%) | 161 | 33.16 | 39.19 | +6.03 | +4.38 to +7.67 | 113 / 43 |
-| 200: Rivals with a known city (%) | 161 | 72.91 | 83.08 | +10.18 | +6.09 to +14.47 | 66 / 23 |
-| 200: Rival cities known (%) | 161 | 46.66 | 58.35 | +11.69 | +7.94 to +15.51 | 100 / 51 |
-| 200: Own cities | 161 | 7.78 | 7.58 | -0.20 | -0.81 to +0.39 | 69 / 71 |
+| 80: Map explored (%) | 262 | 21.72 | 26.83 | +5.11 | +4.19 to +6.03 | 195 / 46 |
+| 80: Rivals with a known city (%) | 262 | 57.42 | 65.73 | +8.30 | +5.47 to +11.23 | 97 / 36 |
+| 80: Rival cities known (%) | 262 | 34.16 | 43.77 | +9.61 | +7.31 to +11.85 | 179 / 48 |
+| 80: Own cities | 262 | 4.29 | 4.26 | -0.03 | -0.19 to +0.14 | 73 / 76 |
+| 120: Map explored (%) | 257 | 25.40 | 31.02 | +5.62 | +4.51 to +6.77 | 190 / 57 |
+| 120: Rivals with a known city (%) | 257 | 66.09 | 74.66 | +8.57 | +5.71 to +11.40 | 102 / 43 |
+| 120: Rival cities known (%) | 257 | 39.86 | 49.13 | +9.27 | +6.67 to +11.86 | 167 / 78 |
+| 120: Own cities | 257 | 5.33 | 5.29 | -0.04 | -0.28 to +0.19 | 90 / 94 |
+| 160: Map explored (%) | 233 | 28.63 | 34.93 | +6.30 | +5.06 to +7.57 | 169 / 59 |
+| 160: Rivals with a known city (%) | 233 | 69.83 | 79.45 | +9.62 | +6.41 to +12.93 | 100 / 39 |
+| 160: Rival cities known (%) | 233 | 42.85 | 54.46 | +11.61 | +8.64 to +14.58 | 162 / 64 |
+| 160: Own cities | 233 | 6.47 | 6.31 | -0.16 | -0.52 to +0.20 | 95 / 99 |
+| 200: Map explored (%) | 161 | 33.16 | 39.19 | +6.03 | +4.36 to +7.67 | 113 / 43 |
+| 200: Rivals with a known city (%) | 161 | 72.91 | 83.08 | +10.18 | +5.86 to +14.37 | 66 / 23 |
+| 200: Rival cities known (%) | 161 | 46.66 | 58.35 | +11.69 | +7.94 to +15.69 | 100 / 51 |
+| 200: Own cities | 161 | 7.78 | 7.58 | -0.20 | -0.80 to +0.39 | 69 / 71 |
 
 ### By faction of the measured seat
 
@@ -179,39 +184,38 @@ The tables below are the unedited output of `analyze.py --md`. Differences are `
 | Scout-turns in a skip streak of 10+ turns (%) | 300 | 8.28 | 6.10 | -2.18 | -3.86 to -0.44 | 63 / 100 |
 | Longest skip streak (turns) | 300 | 11.86 | 10.32 | -1.54 | -4.02 to +0.99 | 86 / 170 |
 | Scouts owned over the game | 300 | 2.28 | 2.23 | -0.05 | -0.23 to +0.12 | 75 / 89 |
-| Scouts lost | 300 | 2.04 | 1.91 | -0.13 | -0.31 to +0.05 | 75 / 102 |
 | Rivals with a city ever seen (of 5) | 300 | 3.76 | 3.90 | +0.14 | +0.04 to +0.24 | 70 / 41 |
-| Cities lost | 300 | 3.74 | 3.89 | +0.15 | -0.21 to +0.51 | 117 / 99 |
+| Cities lost | 300 | 3.74 | 3.89 | +0.15 | -0.22 to +0.51 | 117 / 99 |
 | Cities taken | 300 | 2.83 | 2.67 | -0.16 | -0.56 to +0.23 | 99 / 87 |
 | Cities at the end | 300 | 3.84 | 3.78 | -0.06 | -0.59 to +0.47 | 95 / 93 |
 | Eliminated (%) | 300 | 44.33 | 45.33 | +1.00 | -4.67 to +6.67 | 40 / 37 |
 | Won (%) | 300 | 12.00 | 11.67 | -0.33 | -4.00 to +3.33 | 16 / 17 |
-| Share of all VP at the end (%) | 300 | 14.03 | 13.56 | -0.47 | -2.07 to +1.12 | 101 / 123 |
+| Share of all VP at the end (%) | 300 | 14.03 | 13.56 | -0.47 | -2.02 to +1.14 | 101 / 123 |
 
 ### At fixed turns (pairs where the seat is alive in both games)
 
 | Turn, measure | Pairs | Sentry on | Sentry off | Off minus on | 95% interval | Pairs higher / lower with off |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| 40: Map explored (%) | 271 | 15.80 | 17.69 | +1.89 | +1.50 to +2.31 | 157 / 30 |
-| 40: Rivals with a known city (%) | 271 | 40.06 | 44.95 | +4.89 | +3.06 to +6.79 | 58 / 12 |
-| 40: Rival cities known (%) | 271 | 25.91 | 30.22 | +4.32 | +2.93 to +5.74 | 94 / 33 |
+| 40: Map explored (%) | 271 | 15.80 | 17.69 | +1.89 | +1.51 to +2.29 | 157 / 30 |
+| 40: Rivals with a known city (%) | 271 | 40.06 | 44.95 | +4.89 | +3.09 to +6.80 | 58 / 12 |
+| 40: Rival cities known (%) | 271 | 25.91 | 30.22 | +4.32 | +2.92 to +5.74 | 94 / 33 |
 | 40: Own cities | 271 | 2.48 | 2.48 | +0.00 | -0.06 to +0.06 | 25 / 19 |
-| 80: Map explored (%) | 256 | 21.06 | 25.27 | +4.21 | +3.35 to +5.07 | 193 / 50 |
-| 80: Rivals with a known city (%) | 256 | 59.64 | 65.11 | +5.48 | +2.53 to +8.40 | 89 / 42 |
-| 80: Rival cities known (%) | 256 | 35.24 | 42.73 | +7.49 | +5.10 to +9.88 | 155 / 73 |
+| 80: Map explored (%) | 256 | 21.06 | 25.27 | +4.21 | +3.33 to +5.07 | 193 / 50 |
+| 80: Rivals with a known city (%) | 256 | 59.64 | 65.11 | +5.48 | +2.49 to +8.39 | 89 / 42 |
+| 80: Rival cities known (%) | 256 | 35.24 | 42.73 | +7.49 | +5.11 to +9.89 | 155 / 73 |
 | 80: Own cities | 256 | 3.92 | 3.99 | +0.07 | -0.06 to +0.21 | 71 / 61 |
-| 120: Map explored (%) | 252 | 24.77 | 30.13 | +5.36 | +4.21 to +6.55 | 179 / 64 |
-| 120: Rivals with a known city (%) | 252 | 68.87 | 77.12 | +8.25 | +5.11 to +11.51 | 102 / 46 |
-| 120: Rival cities known (%) | 252 | 41.29 | 50.42 | +9.13 | +6.37 to +11.84 | 164 / 75 |
-| 120: Own cities | 252 | 4.85 | 4.97 | +0.12 | -0.08 to +0.33 | 100 / 76 |
-| 160: Map explored (%) | 226 | 28.74 | 34.32 | +5.58 | +4.18 to +6.99 | 160 / 58 |
-| 160: Rivals with a known city (%) | 226 | 74.68 | 81.48 | +6.80 | +3.41 to +10.10 | 86 / 46 |
-| 160: Rival cities known (%) | 226 | 45.54 | 55.19 | +9.65 | +6.39 to +12.92 | 147 / 69 |
+| 120: Map explored (%) | 252 | 24.77 | 30.13 | +5.36 | +4.20 to +6.53 | 179 / 64 |
+| 120: Rivals with a known city (%) | 252 | 68.87 | 77.12 | +8.25 | +5.07 to +11.51 | 102 / 46 |
+| 120: Rival cities known (%) | 252 | 41.29 | 50.42 | +9.13 | +6.38 to +11.89 | 164 / 75 |
+| 120: Own cities | 252 | 4.85 | 4.97 | +0.12 | -0.08 to +0.34 | 100 / 76 |
+| 160: Map explored (%) | 226 | 28.74 | 34.32 | +5.58 | +4.22 to +6.98 | 160 / 58 |
+| 160: Rivals with a known city (%) | 226 | 74.68 | 81.48 | +6.80 | +3.44 to +10.09 | 86 / 46 |
+| 160: Rival cities known (%) | 226 | 45.54 | 55.19 | +9.65 | +6.36 to +12.85 | 147 / 69 |
 | 160: Own cities | 226 | 5.70 | 5.75 | +0.04 | -0.28 to +0.36 | 95 / 88 |
-| 200: Map explored (%) | 154 | 34.52 | 38.89 | +4.37 | +2.50 to +6.28 | 104 / 45 |
-| 200: Rivals with a known city (%) | 154 | 80.78 | 83.97 | +3.19 | -0.95 to +7.34 | 47 / 35 |
-| 200: Rival cities known (%) | 154 | 53.06 | 59.51 | +6.44 | +1.93 to +10.97 | 81 / 65 |
-| 200: Own cities | 154 | 6.62 | 6.21 | -0.41 | -1.01 to +0.18 | 58 / 66 |
+| 200: Map explored (%) | 154 | 34.52 | 38.89 | +4.37 | +2.48 to +6.24 | 104 / 45 |
+| 200: Rivals with a known city (%) | 154 | 80.78 | 83.97 | +3.19 | -0.90 to +7.45 | 47 / 35 |
+| 200: Rival cities known (%) | 154 | 53.06 | 59.51 | +6.44 | +1.95 to +10.94 | 81 / 65 |
+| 200: Own cities | 154 | 6.62 | 6.21 | -0.41 | -1.01 to +0.19 | 58 / 66 |
 
 ### By faction of the measured seat
 

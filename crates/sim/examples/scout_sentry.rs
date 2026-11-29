@@ -111,13 +111,11 @@ struct ScoutLog {
     skip_turns: u32,
     parked_turns: u32,
     longest_streak: u32,
-    lost: u32,
 }
 
 impl ScoutLog {
     /// `scouts`: the seat's living Scouts this planning turn; `skipped`: those ordered to skip.
     fn record(&mut self, scouts: &BTreeSet<UnitId>, skipped: &BTreeSet<UnitId>) {
-        self.lost += self.streak.keys().filter(|id| !scouts.contains(id)).count() as u32;
         self.streak.retain(|id, _| scouts.contains(id));
         for id in scouts {
             self.seen.insert(*id);
@@ -267,7 +265,6 @@ fn play(args: &Args, label: &str, params: &AiParams, index: u64) -> Value {
         "cities_taken": taken,
         "eliminated_turn": eliminated_turn,
         "scouts_owned": scouts.seen.len(),
-        "scouts_lost": scouts.lost,
         "scout_turns": scouts.unit_turns,
         "scout_skip_turns": scouts.skip_turns,
         "scout_parked_turns": scouts.parked_turns,
@@ -327,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_ends_the_run_and_a_vanished_scout_is_lost_once() {
+    fn a_move_ends_the_run_and_a_vanished_scout_stops_counting() {
         let mut log = ScoutLog::default();
         log.record(&ids(&[1, 2]), &ids(&[1]));
         log.record(&ids(&[1, 2]), &ids(&[]));
@@ -338,7 +335,7 @@ mod tests {
         );
         log.record(&ids(&[2]), &ids(&[]));
         log.record(&ids(&[2]), &ids(&[]));
-        assert_eq!((log.lost, log.seen.len()), (1, 2));
+        assert_eq!(log.seen.len(), 2);
         assert_eq!((log.unit_turns, log.skip_turns), (8, 2));
     }
 

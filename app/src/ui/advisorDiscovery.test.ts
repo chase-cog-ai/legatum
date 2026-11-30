@@ -313,6 +313,108 @@ describe('feature discovery', () => {
     expect(discoverySuggestion({ ...ctx, orders: [{ type: 'DeclareWar', against: rival.team }] }, seen, [], {})?.id).not.toBe('diplomacy');
   });
 
+  it('explains continuing Breach eligibility when a visible eligible enemy city has breached Walls, and suppresses when inapplicable', async () => {
+    const { ctx, view } = await fixture();
+    const rival = view.players.find((p) => p.team !== view.team)!;
+    const baseCity = {
+      ...view.cities[0],
+      id: 901,
+      owner: rival.id,
+      name: 'Breached Fort',
+      is_capital: false,
+      original_capital: false,
+      original_capital_of: null,
+      walls: false,
+      walls_breached: true,
+      great_works: [] as typeof view.cities[0]['great_works'],
+      visible: true,
+      detail: null,
+    };
+    const breachEra = {
+      era: 2,
+      name: 'Classical',
+      objectives: [{
+        slot: 0,
+        family: 'Fight' as const,
+        text: 'Breach: capture a city with Walls, or one whose Walls your team broke during this war',
+        target: 1,
+        objective: { kind: 'Breach' },
+      }],
+      entered_by: [view.me],
+      scored_by: [] as { player: number; slot: number; turn: number }[],
+    };
+    const openProgress = {
+      era: 2,
+      slot: 0,
+      current: 0,
+      target: 1,
+      entered: true,
+      era_scored: false,
+    };
+    view.cities = [...view.cities, baseCity];
+    view.eras = [breachEra];
+
+    // Globally unopened Breach Age (present in era_views, absent from objective_progress): NO lesson.
+    view.objective_progress = [];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('breachWalls');
+    view.objective_progress = [{ ...openProgress, entered: false }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('breachWalls');
+
+    // Positive: globally opened unfinished Breach card + visible eligible enemy city with walls_breached=true.
+    view.objective_progress = [openProgress];
+    const advice = discoverySuggestion(ctx, seen, [], {});
+    expect(advice).toMatchObject({
+      id: 'breachWalls',
+      title: 'Breached Fort still counts for Breach',
+      current: 0,
+      acknowledge: true,
+      steps: [
+        { target: { kind: 'tile', hex: baseCity.pos } },
+        { target: { kind: 'control', name: 'race' } },
+      ],
+    });
+    expect(advice!.why).toBe('Your team broke Breached Fort’s Walls. Capturing it still counts for Breach during this war.');
+
+    // Rival-opened Breach Age while viewer is still in an earlier era: SHOWS lesson.
+    view.research.era = 1;
+    view.eras = [{ ...breachEra, entered_by: [rival.id] }];
+    view.objective_progress = [openProgress];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('breachWalls');
+
+    // Already-open Breach Age whose original opener has been eliminated (entered_by empty): STILL shows lesson.
+    view.eras = [{ ...breachEra, entered_by: [] }];
+    view.objective_progress = [openProgress];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('breachWalls');
+
+    // Suppressed once seen or skipped.
+    expect(discoverySuggestion(ctx, [...seen, 'breachWalls'], [], {})?.id).not.toBe('breachWalls');
+    expect(discoverySuggestion(ctx, seen, ['breachWalls'], {})?.id).not.toBe('breachWalls');
+
+    // Negative: Breach era already scored by this player or already at target.
+    view.eras = [{ ...breachEra, scored_by: [{ player: view.me, slot: 0, turn: view.turn - 1 }] }];
+    view.objective_progress = [{ ...openProgress, era_scored: true, current: 1 }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('breachWalls');
+    view.eras = [breachEra];
+    view.objective_progress = [{ ...openProgress, current: 1 }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('breachWalls');
+
+    // Restore opened unfinished Breach card and test ineligible city cases.
+    view.eras = [breachEra];
+    view.objective_progress = [openProgress];
+    for (const ineligible of [
+      { ...baseCity, is_capital: true },
+      { ...baseCity, original_capital: true },
+      { ...baseCity, great_works: ['Pyramids' as const] },
+      { ...baseCity, walls_breached: false },
+      { ...baseCity, walls: true },
+      { ...baseCity, visible: false },
+      { ...baseCity, owner: view.me },
+    ]) {
+      view.cities = [view.cities[0], ineligible];
+      expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('breachWalls');
+    }
+  });
+
   it('teaches Diplomatic Deals when deals are on after basic diplomacy is learned, and suppresses when off, blocked, or used', async () => {
     const { ctx, view } = await fixture();
     view.turn = 8; view.research.era = 0;
@@ -326,19 +428,66 @@ describe('feature discovery', () => {
     // Basic diplomacy fires first before deals.
     expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('diplomacy');
 
-    // Once diplomacy is learned, deals fires with the exact rival row target.
+    // Once diplomacy is learned, deals fires a single reachable step mentioning What would it take?
+    // when the client supports quotes and the rival is AI.
     const afterDiplomacy = [...seen, 'diplomacy'];
-    const advice = discoverySuggestion(ctx, afterDiplomacy, [], {});
+    const advice = discoverySuggestion({ ...ctx, canSuggestDeal: true }, afterDiplomacy, [], {});
     expect(advice).toMatchObject({
       id: 'deals',
       current: 0,
       acknowledge: true,
-      steps: [{ target: { kind: 'control', name: 'rivalRow', value: String(rival.team) } }],
+      steps: [
+        { target: { kind: 'control', name: 'rivalRow', value: String(rival.team) } },
+      ],
     });
     expect(advice!.why).toContain('Open Borders');
     expect(advice!.why).toContain('Gold');
+    expect(advice!.why).toContain('What would it take?');
     expect(advice!.steps[0].instruction).toContain('right sidebar');
-    expect(discoverySuggestion({ ...ctx, touch: true }, afterDiplomacy, [], {})!.steps[0].instruction).toContain('Tap');
+    expect(advice!.steps[0].instruction).toContain('What would it take?');
+    expect(advice!.steps[0].instruction).not.toContain('Offer Peace');
+    expect(discoverySuggestion({ ...ctx, touch: true, canSuggestDeal: true }, afterDiplomacy, [], {})!.steps[0].instruction).toContain('Tap');
+
+    // For a wartime Peace-only rival, the guidance explicitly names Offer Peace before What would it take?.
+    const peaceOnlyView = {
+      ...view,
+      diplomacy: {
+        ...view.diplomacy,
+        actions: [{ order: { type: 'ProposeTreaty' as const, to: rival.team, kind: 'Peace' as const }, effective_turn: 9, cost: 0, blocked_reason: null }],
+      },
+    };
+    const peaceAdvice = discoverySuggestion({ ...ctx, view: peaceOnlyView, canSuggestDeal: true }, afterDiplomacy, [], {});
+    expect(peaceAdvice!.id).toBe('deals');
+    expect(peaceAdvice!.steps).toHaveLength(1);
+    expect(peaceAdvice!.steps[0].instruction).toContain('Offer Peace');
+    expect(peaceAdvice!.steps[0].instruction).toContain('What would it take?');
+    const peaceTouchAdvice = discoverySuggestion({ ...ctx, view: peaceOnlyView, touch: true, canSuggestDeal: true }, afterDiplomacy, [], {});
+    expect(peaceTouchAdvice!.steps[0].instruction).toContain('Tap');
+    expect(peaceTouchAdvice!.steps[0].instruction).toContain('Offer Peace');
+    expect(peaceTouchAdvice!.steps[0].instruction).toContain('What would it take?');
+    const peaceNoCapAdvice = discoverySuggestion({ ...ctx, view: peaceOnlyView, canSuggestDeal: false }, afterDiplomacy, [], {});
+    expect(peaceNoCapAdvice!.steps[0].instruction).toContain('Offer Peace');
+    expect(peaceNoCapAdvice!.steps[0].instruction).not.toContain('What would it take?');
+
+    // Without client quote capability (e.g. remote multiplayer), the deals lesson omits What would it take?.
+    const noCapAdvice = discoverySuggestion({ ...ctx, canSuggestDeal: false }, afterDiplomacy, [], {});
+    expect(noCapAdvice!.id).toBe('deals');
+    expect(noCapAdvice!.steps).toHaveLength(1);
+    expect(noCapAdvice!.why).not.toContain('What would it take?');
+    expect(noCapAdvice!.steps[0].instruction).not.toContain('What would it take?');
+
+    // For a human rival, the deals lesson omits the AI-only What would it take? guidance.
+    const humanRivalView = {
+      ...view,
+      players: view.players.map((p) => (p.team === rival.team ? { ...p, is_human: true } : p)),
+    };
+    const humanAdvice = discoverySuggestion({ ...ctx, view: humanRivalView, canSuggestDeal: true }, afterDiplomacy, [], {});
+    expect(humanAdvice).toMatchObject({
+      id: 'deals',
+      steps: [{ target: { kind: 'control', name: 'rivalRow', value: String(rival.team) } }],
+    });
+    expect(humanAdvice!.why).not.toContain('What would it take?');
+    expect(humanAdvice!.steps[0].instruction).not.toContain('What would it take?');
 
     // Guard: does not fire when deals are disabled.
     view.diplomacy.deals = false;

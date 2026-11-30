@@ -45,7 +45,7 @@ on the current branch has changed since, restore the measured one first:
 differs. Nothing in this directory rewrites `raw.sha256`. The whole run was replayed once from a
 second fresh tree and matched the manifest.
 
-`run.sh` took about 25 minutes on 8 cores, the build included; `report` takes about 1 minute.
+`run.sh` took about 25 minutes on 8 cores, the build included; `report` takes about 2 minutes.
 
 ## Files
 

@@ -12,7 +12,7 @@ measured seat and the only seat running the gene. Data, scripts and every table 
 - The capital was lost in 187 against 208 of 300 games (off, on) in the primary block and 204
   against 199 in the held-out block. The primary difference (+7.0 points, +1.3 to +12.7) did not
   repeat (-1.7, -7.3 to +4.0).
-- Byzantium ended with fewer cities (-1.22 and -0.62), fewer cities founded and captured, and a
+- Byzantium ended with fewer cities (-1.22 and -0.62), fewer cities captured, fewer surviving cities of its own founding (counted whoever owns them now, not founding events), and a
   lower VP share (-4.3 and -2.7 points); every one of those intervals excludes 0 in both blocks.
   Wins went 50 to 30 and 44 to 33.
 

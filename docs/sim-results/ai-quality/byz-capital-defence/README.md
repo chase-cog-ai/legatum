@@ -15,9 +15,9 @@ was run before #487 (Walls of Constantinople), so the Heir refuge rule is still 
   commit `0470eb44636ebfc07863f489445a8a3721d0dbda`, the first commit of this pull request.
   Rules version 70. Results do not validate any later rules version, nor any other commit that
   carries rules version 70.
-  Master has since moved to rules version 71 (#540). This branch was merged with it so the runner
-  still builds and its tests pass there, but no game was rerun: every number here is the pinned
-  rules 70 run, not a result for current master.
+  Master has since moved to rules version 71 (#540) and then 72 (#553). This branch was merged
+  with it so the runner still builds and its tests pass there, but no game was rerun: every number
+  here is the pinned rules 70 run, not a result for current master.
 - Six scripted Hard seats, the default 500-turn limit. Byzantium sits in the measured seat
   (`seed mod 6`) of every game; the other five seats take the rest of the seed's faction shuffle.
 - Two seed blocks of 300, each run once: primary 48201 to 48500, held-out 148201 to 148500.
@@ -78,10 +78,17 @@ second fresh tree and matched the manifest.
   Byzantium started holding the capital; the second leaves out pairs where either game had no
   threatened turn.
 - A checkpoint at turn T is the state at the start of turn T. `guards@T` and `walls@T` are 0 when
-  Byzantium no longer holds the capital, and every `@T` count is 0 for an eliminated Byzantium, so
-  these mix "how much" with "still there". A game that ended before T has no value there and the
-  pair is left out; the pair counts are in the tables. `end` is the state after the last
-  resolution.
+  Byzantium no longer holds the capital, and an eliminated Byzantium has 0 cities, army, guards,
+  walls and wars at every `@T`, so these mix "how much" with "still there". Two columns are not
+  zeroed by elimination: VP is the score the engine still credits the seat (above 0 in 259 of the
+  652 games that ended with Byzantium eliminated), and `founded` is described next. A game that
+  ended before T has no value there and the pair is left out; the pair counts are in the tables.
+  `end` is the state after the last resolution.
+- `founded`, and the `cities_founded_end` key in `summary.json` and `tables.md`, is the number of
+  cities on the map at that moment whose original founder is Byzantium, whoever owns them now. It
+  is not a count of founding events: a city no longer on the map drops out, a city Byzantium founded and lost
+  stays in, and so it stays above 0 after elimination (402 of those 652 games). The key keeps its
+  name because it is the one in the committed analysis output.
 - `cities_taken` and `cities_lost` count captures to and from Byzantium over the whole game.
 - VP share is Byzantium's VP as a percentage of all seats' VP at the end.
 - Intervals are 95% paired bootstraps over seeds (10,000 resamples, fixed generator seed).
@@ -130,7 +137,7 @@ turn 50; 112 and 130 pairs had diverged by then.
 | VP at the end | -1.00 (-1.40 to -0.60) | -0.56 (-0.92 to -0.19) |
 | Cities at turn 100 | -0.29 (-0.41 to -0.18) | -0.29 (-0.40 to -0.18) |
 | Cities at turn 150 | -0.73 (-0.93 to -0.54) | -0.58 (-0.77 to -0.38) |
-| Cities founded by the end | -0.74 (-1.07 to -0.42) | -0.38 (-0.70 to -0.07) |
+| Surviving cities originally founded by Byzantium, including cities now owned by others, at the end | -0.74 (-1.07 to -0.42) | -0.38 (-0.70 to -0.07) |
 | Cities captured over the game | -0.88 (-1.27 to -0.51) | -0.68 (-1.01 to -0.35) |
 | Cities at the end | -1.22 (-1.78 to -0.67) | -0.62 (-1.18 to -0.08) |
 
@@ -145,7 +152,7 @@ read.
 held-out), with no correction for the number of comparisons; `tables.md` lists each one next to
 the same metric in the other block. 21 metrics exclude 0 in both blocks, always with the same
 sign: the capital's guards and wall tier (higher), Byzantium's cities at turns 50, 100 and 150
-and at the end, cities founded, cities captured, VP at turns 150 and 200 and at the end, and VP
+and at the end, surviving cities it originally founded (whoever owns them), cities captured, VP at turns 150 and 200 and at the end, and VP
 share (lower).
 
 ## What this does and does not show

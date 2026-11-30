@@ -15,6 +15,9 @@ was run before #487 (Walls of Constantinople), so the Heir refuge rule is still 
   commit `0470eb44636ebfc07863f489445a8a3721d0dbda`, the first commit of this pull request.
   Rules version 70. Results do not validate any later rules version, nor any other commit that
   carries rules version 70.
+  Master has since moved to rules version 71 (#540). This branch was merged with it so the runner
+  still builds and its tests pass there, but no game was rerun: every number here is the pinned
+  rules 70 run, not a result for current master.
 - Six scripted Hard seats, the default 500-turn limit. Byzantium sits in the measured seat
   (`seed mod 6`) of every game; the other five seats take the rest of the seed's faction shuffle.
 - Two seed blocks of 300, each run once: primary 48201 to 48500, held-out 148201 to 148500.

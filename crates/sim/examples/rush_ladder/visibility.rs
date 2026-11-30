@@ -210,9 +210,34 @@ impl Visibility {
     }
 }
 
+/// A capture sack burned the seat's own city. An ordered Raze is not a second loss: its `from`
+/// is the razer's last victim, whose loss the earlier `CityCaptured` already counted.
+pub fn sacked_from(event: &Event, seat: PlayerId) -> bool {
+    matches!(event, Event::CityRazed { from, ordered: false, .. } if *from == seat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_raze_of_a_captured_city_is_not_a_second_loss() {
+        let raze = |ordered| Event::CityRazed {
+            city: CityId(1),
+            from: PlayerId(0),
+            by: PlayerId(2),
+            at: legatum_core::Hex { q: 0, r: 0 },
+            original_capital: false,
+            sack_gold: None,
+            camp: None,
+            ordered,
+            prize: false,
+            walled: false,
+        };
+        assert!(sacked_from(&raze(false), PlayerId(0)));
+        assert!(!sacked_from(&raze(true), PlayerId(0)));
+        assert!(!sacked_from(&raze(false), PlayerId(1)));
+    }
 
     fn tracker(seen: &[(u32, u32)]) -> Visibility {
         Visibility {

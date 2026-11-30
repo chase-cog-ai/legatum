@@ -529,7 +529,7 @@ fn play(
                         }
                     }
                 }
-                Event::CityRazed { from, .. } if *from == seat => {
+                Event::CityRazed { .. } if visibility::sacked_from(event, seat) => {
                     lost += 1;
                     first_lost.get_or_insert(turn);
                 }

@@ -86,7 +86,8 @@ second fresh tree and matched the manifest.
   `end` is the state after the last resolution.
 - `founded`, and the `cities_founded_end` key in `summary.json` and `tables.md`, is the number of
   cities on the map at that moment whose original founder is Byzantium, whoever owns them now. It
-  is not a count of founding events: a city no longer on the map drops out, a city Byzantium founded and lost
+  is not a count of founding events: a city no longer on the map drops out, a city Byzantium
+  founded and lost
   stays in, and so it stays above 0 after elimination (402 of those 652 games). The key keeps its
   name because it is the one in the committed analysis output.
 - `cities_taken` and `cities_lost` count captures to and from Byzantium over the whole game.
@@ -152,7 +153,8 @@ read.
 held-out), with no correction for the number of comparisons; `tables.md` lists each one next to
 the same metric in the other block. 21 metrics exclude 0 in both blocks, always with the same
 sign: the capital's guards and wall tier (higher), Byzantium's cities at turns 50, 100 and 150
-and at the end, surviving cities it originally founded (whoever owns them), cities captured, VP at turns 150 and 200 and at the end, and VP
+and at the end, surviving cities it originally founded (whoever owns them), cities captured, VP
+at turns 150 and 200 and at the end, and VP
 share (lower).
 
 ## What this does and does not show

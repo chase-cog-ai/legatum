@@ -360,4 +360,21 @@ mod tests {
         assert_eq!(report["episodes"][0]["cohort"], "left_censored");
         assert_eq!(report["episodes"][0]["outcome"], "right_censored");
     }
+
+    #[test]
+    fn report_from_one_keeps_an_early_assault_that_the_default_window_drops() {
+        for (from, kept) in [(1, 1), (120, 0)] {
+            let mut v = tracker(&[(1, 24)]);
+            v.report_from = from;
+            v.attack(CityId(1), TeamId(1), UnitId(1), 25);
+            v.loss(CityId(1), Some(TeamId(1)), 26);
+            let report = v.report(130);
+            assert_eq!(report["from_turn"], from);
+            assert_eq!(report["episodes"].as_array().unwrap().len(), kept);
+            if kept == 1 {
+                assert_eq!(report["episodes"][0]["cohort"], "visible_within_two");
+                assert_eq!(report["episodes"][0]["outcome"], "lost_to_attacker");
+            }
+        }
+    }
 }

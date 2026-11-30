@@ -7,7 +7,7 @@
 # `sha256sum -c` against the committed manifest. No script rewrites SHA256SUMS.
 set -euo pipefail
 
-MEASURED=0362b110f65e01feeea4c9760a1d1d5301c0faf5
+MEASURED=fbc333b1f5dc5af297597ad6507b9a044babdfdc
 RULES_VERSION=72
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"

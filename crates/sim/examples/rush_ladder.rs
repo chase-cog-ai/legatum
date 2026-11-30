@@ -2,7 +2,7 @@
 //!
 //! rush_ladder --arm LABEL[:gene=v,gene=v...] [--arm ...] [--games N] [--seed S] [--mode duel|rush]
 //!             [--players 6] [--turns T] [--war-turn W] [--storm K] [--out FILE]
-//!             [--decision-trace DIR --trace-window START:END] [--assembly-trace 1]
+//!             [--decision-trace DIR --trace-window START:END] [--assembly-trace 1] [--report-from N]
 //!
 //! Every arm plays the same seeds. Game `i` uses seed `S + i`: factions are a seeded draw from every
 //! faction, the observed seat is `seed % players`, and only that seat plays the arm's genes (every

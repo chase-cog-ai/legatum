@@ -370,3 +370,106 @@ describe('situational tips', () => {
     expect(advisorSuggestion(ctx, ['welcome', 'report', 'howToWin'], ['tip:gold'])?.id).not.toBe('tip:gold');
   });
 });
+
+describe('siege tip', () => {
+  /** At war with a rival whose walled city stands 4 tiles from one of your land units. */
+  async function besieging() {
+    const v = await game(40);
+    const r = rival(v), city = mine(v);
+    v.diplomacy.relations = [{ ...v.diplomacy.relations[0], a: v.team, b: r.team, state: 'War' as const, declarers: [v.team] }];
+    v.players.forEach((p) => { p.army = 20; });
+    const unit = v.units.find((u) => u.owner === v.me && u.military && u.kind !== 'Scout')!;
+    unit.pos = city.pos;
+    const at = v.tiles.map((_, i) => hexAt(i, v.width)).find((pos) => distance(pos, city.pos) === 4)!;
+    const walled = { ...city, id: city.id + 500, owner: r.id, name: 'Walledton', pos: at, walls: true, walls_level: 2, walls_breached: false, detail: null };
+    v.cities.push(walled);
+    v.research.known = v.research.known.filter((t) => t !== 'Mathematics');
+    return { v, unit, walled, city };
+  }
+
+  it('points at Mathematics first, then at the Siege button, and stops once a unit has Siege', async () => {
+    const { v, unit, walled } = await besieging();
+    v.research.current = null; v.research.queue = [];
+    const research = strategyTip(v, {})!;
+    expect(research.id).toBe(`tip:siege:${walled.owner}`);
+    expect(research.title).toBe('Research Mathematics to break Walls');
+    expect(research.why).toBe('Walledton has Walls II. Mathematics lets you equip Siege, which does more damage to Walls.');
+    expect(research.steps[0].target).toEqual({ kind: 'control', name: 'research' });
+    // Already researching it: nothing to say.
+    v.research.current = 'Mathematics';
+    expect(strategyTip(v, {})?.id).not.toBe(`tip:siege:${walled.owner}`);
+    v.research.current = null;
+    v.research.known = [...v.research.known, 'Mathematics'];
+    unit.siege_offer = { price: { total: 0, parts: [] }, blocker: null };
+    const equip = strategyTip(v, {})!;
+    expect(equip).toMatchObject({ title: 'Equip Siege to break Walls', current: 0,
+      why: 'Walledton has Walls II. Siege lets a unit do more damage to them, and full damage to Walls up to level I.' });
+    expect(equip.steps.map((s) => s.target)).toEqual([{ kind: 'tile', hex: unit.pos }, { kind: 'control', name: 'siege' }]);
+    expect(strategyTip(v, {}, false, { kind: 'unit', id: unit.id })!.current).toBe(1);
+    // Siege that reaches the city's level does full damage to it.
+    v.research.known = [...v.research.known, 'Machinery'];
+    expect(strategyTip(v, {})!.why).toBe('Walledton has Walls II. Siege lets a unit do full damage to them.');
+    // Ordered this turn, or already equipped: the player knows.
+    expect(strategyTip(v, {}, false, null, [{ type: 'UpgradeSiege', unit: unit.id }])?.id).not.toBe(`tip:siege:${walled.owner}`);
+    unit.siege = true;
+    expect(strategyTip(v, {})?.id).not.toBe(`tip:siege:${walled.owner}`);
+  });
+
+  it('names the missing Iron or the trip home, and stays quiet at peace, far away or once the Walls fall', async () => {
+    const { v, unit, walled, city } = await besieging();
+    v.research.known = [...v.research.known, 'Mathematics'];
+    unit.siege_offer = { price: { total: 0, parts: [] }, blocker: 'Siege: needs 1 Iron: you have none yet.' };
+    expect(strategyTip(v, {})).toMatchObject({ title: 'Get Iron to equip Siege' });
+    unit.siege_offer = { price: { total: 0, parts: [] }, blocker: 'Siege is equipped only in your own territory' };
+    expect(strategyTip(v, {})).toMatchObject({ title: 'Equip Siege at home', steps: [{ target: { kind: 'tile', hex: unit.pos } }, { target: { kind: 'tile', hex: city.pos } }] });
+    walled.walls_breached = true;
+    expect(strategyTip(v, {})?.id).not.toBe(`tip:siege:${walled.owner}`);
+    walled.walls_breached = false;
+    walled.pos = v.tiles.map((_, i) => hexAt(i, v.width)).find((pos) => distance(pos, city.pos) === 12)!;
+    expect(strategyTip(v, {})?.id).not.toBe(`tip:siege:${walled.owner}`);
+    walled.pos = v.tiles.map((_, i) => hexAt(i, v.width)).find((pos) => distance(pos, city.pos) === 4)!;
+    v.diplomacy.relations = [];
+    expect(strategyTip(v, {})?.id).not.toBe(`tip:siege:${walled.owner}`);
+  });
+});
+
+describe('upgrade and buy tips follow the Hard plan', () => {
+  it('points at a unit the Hard plan upgrades, then the Upgrade button, only when it is affordable', async () => {
+    const v = await game(40);
+    v.players.forEach((p) => { p.army = 20; });
+    const city = mine(v);
+    const unit = v.units.find((u) => u.owner === v.me && u.military && u.kind !== 'Scout')!;
+    unit.pos = city.pos;
+    unit.kind = 'Spearman';
+    const to = 'Phalangite' as const;
+    Object.assign(unit, { upgrade_to: to, upgrade_cost: 60, upgrade_breakdown: null, upgrade_need: null, upgrade_supply_blocker: null });
+    v.research.known = [...v.research.known, 'Mathematics'];
+    v.economy = { ...v.economy, gold: 100 };
+    const plan: Order[] = [{ type: 'UpgradeUnit', unit: unit.id }];
+    const name = itemName({ kind: 'Unit', unit: unit.kind }, 'Athens'), next = itemName({ kind: 'Unit', unit: to }, 'Athens');
+    expect(strategyTip(v, {}, false, null, [], null, {}, [], plan)).toMatchObject({ id: 'tip:upgrade', title: `Upgrade your ${name}`,
+      why: `Your ${name} can upgrade to ${next} for 60 Gold.`,
+      steps: [{ target: { kind: 'tile', hex: unit.pos } }, { instruction: `Click Upgrade to ${next}.`, key: 'U', target: { kind: 'control', name: 'upgrade' } }] });
+    // Not without the plan, not when already ordered, not when short of Gold.
+    expect(strategyTip(v, {}, false, null, [], null, {}, [], [])?.id).not.toBe('tip:upgrade');
+    expect(strategyTip(v, {}, false, null, plan, null, {}, [], plan)?.id).not.toBe('tip:upgrade');
+    v.economy = { ...v.economy, gold: 50 };
+    expect(strategyTip(v, {}, false, null, [], null, {}, [], plan)?.id).not.toBe('tip:upgrade');
+  });
+
+  it('names what the Hard plan would buy when Gold piles up', async () => {
+    const v = await game(40);
+    v.players.forEach((p) => { p.army = 20; });
+    const city = mine(v);
+    v.economy = { ...v.economy, gold: 300 };
+    const option = city.detail!.options.find((o) => o.item.kind === 'Building' && !o.resource_blocker)!;
+    const plan: Order[] = [{ type: 'BuyItem', city: city.id, item: option.item }];
+    const name = itemName(option.item, 'Athens');
+    expect(strategyTip(v, {}, false, null, [], null, {}, [], plan)).toMatchObject({ id: 'tip:gold', title: 'Spend your Gold',
+      why: `You have 300 Gold. Buy ${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name} in ${city.name} instead of saving it.`,
+      steps: [{ target: { kind: 'tile', hex: city.pos } }, { instruction: `Click Buy beside ${name}.`, target: { kind: 'control', name: 'buyItem', value: itemKey(option.item) } }] });
+    expect(strategyTip(v, {}, false, null, [], null, {}, [], [])).toMatchObject({ id: 'tip:gold', steps: [{}, { instruction: 'Buy what it needs most.' }] });
+    // A purchase already ordered this turn: nothing to nag about.
+    expect(strategyTip(v, {}, false, null, plan, null, {}, [], plan)?.id).not.toBe('tip:gold');
+  });
+});

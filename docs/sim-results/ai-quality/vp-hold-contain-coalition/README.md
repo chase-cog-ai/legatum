@@ -121,9 +121,17 @@ compare other hold-related genes.
 
 ## Reproduce
 
+Fetch the measured commit from the pull request before running the replay. Commit
+`8912418a25c7f296adcc0cce04cfad5c924c41ea` is an ancestor of the published `refs/pull/714/head`;
+a squash merge does not bring it into the history of `master`, so a master-only clone lacks it.
+
 ```sh
+git fetch --no-tags origin refs/pull/714/head
 docs/sim-results/ai-quality/vp-hold-contain-coalition/replay.sh /tmp/vphold-replay
 ```
+
+`origin` is `samcorcos/legatum`. `replay.sh` stops with this fetch command if the commit is not
+in the local repository.
 
 It checks the measured commit out into a fresh temporary worktree, confirms the tree is clean,
 the rules version is 84 and the runner source has the measured SHA-256, builds the runner there,

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Re-run the whole measurement from the measured commit and compare with the committed inputs.
 #
-# Usage: docs/sim-results/ai-quality/vp-hold-contain-coalition/replay.sh [OUT_DIR]
+# Usage: git fetch --no-tags origin refs/pull/714/head
+#        docs/sim-results/ai-quality/vp-hold-contain-coalition/replay.sh [OUT_DIR]
+# The measured commit is an ancestor of the pull request's head, not of master (squash merge), so
+# it has to be fetched from samcorcos/legatum first.
 # Every run checks the measured commit out into a fresh temporary worktree, confirms the tree is
 # clean and the runner source matches, builds the runner there, plays all four sets, compacts the
 # rows and ends with `sha256sum -c` against the committed manifest. No script rewrites SHA256SUMS.
@@ -16,6 +19,12 @@ OUT="${1:-$(mktemp -d)}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 TREE="$(mktemp -d)/measured"
+
+if ! git -C "$REPO" cat-file -e "$MEASURED^{commit}" 2>/dev/null; then
+  echo "measured commit $MEASURED is not in this repository; run first:" >&2
+  echo "  git fetch --no-tags origin refs/pull/714/head" >&2
+  exit 1
+fi
 
 git -C "$REPO" worktree add --detach "$TREE" "$MEASURED" >/dev/null
 trap 'git -C "$REPO" worktree remove --force "$TREE"' EXIT

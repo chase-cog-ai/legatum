@@ -16,6 +16,11 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 TREE="$(mktemp -d)/measured"
 
+if ! git -C "$REPO" cat-file -e "$MEASURED^{commit}" 2>/dev/null; then
+  echo "measured commit $MEASURED is not in this checkout; run:" >&2
+  echo "  git fetch --no-tags origin refs/pull/760/head" >&2
+  exit 1
+fi
 git -C "$REPO" worktree add --detach "$TREE" "$MEASURED" >/dev/null
 trap 'git -C "$REPO" worktree remove --force "$TREE"' EXIT
 test "$(git -C "$TREE" rev-parse HEAD)" = "$MEASURED"

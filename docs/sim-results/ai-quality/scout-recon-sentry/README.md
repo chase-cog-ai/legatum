@@ -88,9 +88,16 @@ resamples).
 
 ## Reproduce
 
+The measured commit `c92c4d4c5003901e851351fba8104c764c0fc963` is in the history of pull request
+#760, not of `master`: a squash merge does not bring it in. Fetch the pull request's published
+head from the main repository first, then replay:
+
 ```sh
+git fetch --no-tags origin refs/pull/760/head
 docs/sim-results/ai-quality/scout-recon-sentry/replay.sh   # optional argument: output directory
 ```
+
+`origin` is `samcorcos/legatum`. `replay.sh` stops with this instruction if the commit is missing.
 
 `replay.sh` checks out the measured commit in a clean worktree, checks the rules version, builds
 the runner there, replays both ranges, verifies the rows against `SHA256SUMS`, and only then runs

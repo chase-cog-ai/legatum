@@ -88,7 +88,8 @@ pub mod rules;
 /// 90: Only a hostile occupant triggers the attack detour hold. Neutral blockers still affect pathfinding. Save shape is unchanged.
 /// 91: A melee winner takes the tile: a defender that survives a parting hit (G21) and completes its step away leaves its tile to the attacker, which moves in (`rules/movement.rs` step 5: the departing enemy is a dependency, like a departing friend). If the defender's step fails it holds the tile. Before 91 the attacker stayed put unless it killed. Save shape is unchanged.
 /// 92: Base military strength grows 20% per era (#819). Save shape is unchanged.
-pub const RULES_VERSION: u32 = 92;
+/// 93: Air-order claims are per player and aircraft (including same-turn raze evacuations); an order naming another player's aircraft never takes its owner's order slot, and missing, rival and rival-land-unit ids share one refusal.
+pub const RULES_VERSION: u32 = 93;
 pub mod scenario;
 pub mod scoring;
 pub mod settlement;

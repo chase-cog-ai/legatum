@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Re-run the whole measurement from the measured commit and compare with the committed inputs.
 #
-# Usage: git fetch --no-tags origin refs/pull/PRNUM/head
+# Usage: git fetch --no-tags origin refs/pull/905/head
 #        docs/sim-results/ai-quality/coalition-pact-hold/replay.sh [OUT_DIR]
 # The measured commit is an ancestor of the pull request's head, not of master (squash merge), so
 # it has to be fetched from samcorcos/legatum first.
@@ -22,7 +22,7 @@ TREE="$(mktemp -d)/measured"
 
 if ! git -C "$REPO" cat-file -e "$MEASURED^{commit}" 2>/dev/null; then
   echo "measured commit $MEASURED is not in this repository; run first:" >&2
-  echo "  git fetch --no-tags origin refs/pull/PRNUM/head" >&2
+  echo "  git fetch --no-tags origin refs/pull/905/head" >&2
   exit 1
 fi
 

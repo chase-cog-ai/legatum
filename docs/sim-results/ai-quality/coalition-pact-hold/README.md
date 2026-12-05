@@ -76,7 +76,7 @@ Hypotheses only; the run measures outcomes, not causes.
 ## Reproduce
 
 ```sh
-git fetch --no-tags origin refs/pull/PRNUM/head
+git fetch --no-tags origin refs/pull/905/head
 docs/sim-results/ai-quality/coalition-pact-hold/replay.sh
 ```
 

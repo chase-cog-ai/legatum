@@ -113,7 +113,7 @@ export function AlarmScreen() {
     if (canDeclare && view) { close(); return openDeclareWar(view, alarms[0].team); }
     if (alarms[0]?.kind === 'victoryHold' || alarms[0]?.kind === 'victoryNear') return seeRace();
     if (pending.length > 1 || alarms[0]?.kind === 'warByYou') return close();
-    close(view ? alarmFocus(view, [alarms[0]]) : null);
+    close(view ? alarmFocus(view, [alarms[0], ...(alarms[0]?.coalition ?? [])]) : null);
   };
 
   useEffect(() => {
@@ -156,7 +156,7 @@ export function AlarmScreen() {
   if (!up || !view) return null;
   // Wars, and teams starting their win countdown, each lead as a group; anything else leads alone.
   const top = alarms[0];
-  const lead = [top];
+  const lead = [top, ...(top.coalition ?? [])];
   const rest = alarms.filter((a) => !lead.includes(a));
   const isHold = top.kind === 'victoryHold';
   const isNear = top.kind === 'victoryNear';
@@ -164,7 +164,7 @@ export function AlarmScreen() {
   const stance = (top.hold ?? top.near)?.stance;
   const nearCity = isNear ? view.cities.find((c) => c.visible && empireMembers(view, top.team).some((p) => p.id === c.owner)) : undefined;
   const variant = top.kind === 'war' ? 'war' : isRace ? `hold hold-${stance}` : ['peace', 'alliance', 'callJoined'].includes(top.kind) ? 'ally' : 'loss';
-  const leadTeams = [top.team];
+  const leadTeams = lead.map((a) => a.team);
   const members = leadTeams.flatMap((t) => empireMembers(view, t));
   const crest = phone ? (members.length > 2 ? 64 : members.length > 1 ? 84 : 108) : members.length > 2 ? 84 : members.length > 1 ? 112 : 164;
   const portraits = members.length <= 2;
@@ -219,7 +219,7 @@ export function AlarmScreen() {
         {isNear ? <NearDetail alarm={top} view={view} />
           : isHold
           ? lead.map((a) => <HoldDetail key={a.team} alarm={a} view={view} named={lead.length > 1} />)
-          : lead.map((a) => <AlarmDetail key={`${a.kind}:${a.team}`} alarm={a} view={view} named={lead.length > 1} onShow={close} />)}
+          : lead.map((a, i) => <AlarmDetail key={`${a.kind}:${a.team}`} alarm={a} view={view} named={lead.length > 1} shared={i > 0 && !!top.coalition} onShow={close} />)}
         {rest.length > 0 && <section className="alarm-also" aria-label="Also this turn">
           <h2>Coming next · {rest.length} moment{rest.length === 1 ? '' : 's'}</h2>
           <ul>{rest.map((a) => <li key={`${a.kind}:${a.team}:${a.events[0]}`} className={`alarm-fact ${a.line.tone}`}>
@@ -239,15 +239,18 @@ function Mark({ tone }: { tone: 'good' | 'bad' | 'neutral' }) {
   </span>;
 }
 
-/** What it means now, and where they are. */
-function AlarmDetail({ alarm: a, view, named, onShow }: { alarm: Alarm; view: PlayerView; named: boolean; onShow: (to: Hex) => void }) {
+/** What it means now, and where they are. `shared`: a coalition member after the first, whose War facts the first block already states. */
+function AlarmDetail({ alarm: a, view, named, shared = false, onShow }: { alarm: Alarm; view: PlayerView; named: boolean; shared?: boolean; onShow: (to: Hex) => void }) {
   const threat = threatFrom(view, a.team);
   const name = (t: TeamId) => empireTitle(view, t);
   const theirAllies = a.kind === 'war' ? (view.diplomacy?.relations ?? [])
     .filter((r) => r.state === 'Alliance' && (r.a === a.team || r.b === a.team))
     .map((r) => (r.a === a.team ? r.b : r.a)).filter((t) => t !== view.team) : [];
   const facts: { tone: 'good' | 'bad' | 'neutral'; text: string; strong?: boolean }[] = [];
-  if (a.kind === 'war' || a.kind === 'warByYou') {
+  if ((a.kind === 'war' || a.kind === 'warByYou') && shared) {
+    if (a.broke) facts.push({ tone: 'bad', text: a.broke.text });
+    if (theirAllies.length) facts.push({ tone: 'neutral', text: `Allied with ${theirAllies.map(name).join(' and ')}, who may be called to join their war.` });
+  } else if (a.kind === 'war' || a.kind === 'warByYou') {
     facts.push({ tone: 'bad', strong: true, text: a.surprise ? 'War is in effect now.' : `War is in effect from turn ${a.effectiveTurn}, the turn you are planning.` });
     // The report's line when it says more than that (who they attacked, where).
     if (!a.line.text.endsWith('War started this turn')) facts.push({ tone: 'bad', text: a.line.text });
@@ -271,11 +274,11 @@ function AlarmDetail({ alarm: a, view, named, onShow }: { alarm: Alarm; view: Pl
   const showForces = a.kind === 'war' || a.kind === 'warByYou' || a.kind === 'cityLost';
   return <section className="alarm-block" aria-label={named ? name(a.team) : undefined}>
     {named && <h2 className="alarm-block-head" style={{ ['--pc' as string]: playerColor(empireMembers(view, a.team)[0]?.id) }}>{name(a.team)}</h2>}
-    <div className={`alarm-cols${showForces ? '' : ' single'}`}>
-      <div>
+    <div className={`alarm-cols${showForces && facts.length ? '' : ' single'}`}>
+      {facts.length > 0 && <div>
         <h3>What it means now</h3>
         <ul className="alarm-facts">{facts.map((f, i) => <li key={i} className={`alarm-fact ${f.tone}${f.strong ? ' strong' : ''}`}><Mark tone={f.tone} /><span className="alarm-fact-text"><Amounts text={f.text} /></span></li>)}</ul>
-      </div>
+      </div>}
       {showForces && <div>
         <h3>Where they are</h3>
         <dl className="alarm-where">

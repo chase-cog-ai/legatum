@@ -1,4 +1,5 @@
 // Player commands shared by the map, the action bar and keyboard shortcuts.
+import { pledgesWithWar } from './rivalWin';
 import { atWar, peacefulAt, peacefulRangedAt, queueDiplomacy, unqueuedTeams, warDeclaration, warQueuedNow } from './diplomacy';
 import { isEliminated, useGame } from './store';
 import type { Hex, Order, PlayerView, TeamId, UnitView } from './types';
@@ -79,10 +80,13 @@ export function declareWarAndAttack(unit: number | null, target: Hex | null, tea
   const offers = allies.flatMap((t) => view.diplomacy.actions.filter((a) => a.order.type === 'ProposeTreaty' && a.order.kind === 'Alliance' && a.order.to === t && !a.blocked_reason).slice(0, 1));
   // G17: the decision is confirmed over the map, with Undo.
   answerDecision(attack ? `War declared on ${name}; the attack goes in ${now ? 'this' : 'next'} turn`
-    : fresh(st().orders[st().seat] ?? []).length ? `War declared on ${name}. Alliance offered to ${fresh(st().orders[st().seat] ?? []).map((a) => headNameIfMet(view, (a.order as { to: TeamId }).to)).join(', ')}.`
+    : fresh(st().orders[st().seat] ?? []).length ? `War declared on ${name}. Alliance offered to ${fresh(st().orders[st().seat] ?? []).map((a) => headNameIfMet(view, (a.order as { to: TeamId }).to)).join(', ')}.${pledgesWithWar(view, team, allies, st().orders[st().seat] ?? []) ? ' You join the coalition next turn.' : ''}`
     : `War declared on ${name}; it starts ${now ? 'this' : 'next'} turn`,
   (orders) => {
-    const declared = fresh(orders).reduce((o, a) => queueDiplomacy(o, a.order, view), queueDiplomacy(orders, war.action.order, view));
+    const offered = fresh(orders).reduce((o, a) => queueDiplomacy(o, a.order, view), queueDiplomacy(orders, war.action.order, view));
+    // Joining the coalition also pledges to the coalition pact against that team (rules 97), when it is open to us.
+    const pledge = pledgesWithWar(view, team, allies, offered);
+    const declared: Order[] = pledge ? [...offered, { type: 'Coalition', against: team, join: true }] : offered;
     return !attack ? declared : attack.type === 'AirStrike' ? setAirOrder(declared, attack) : setUnitOrder(declared, attack);
   }, undefined, attack ? 'commitAttack' : 'commit');
   if (!attack) return;

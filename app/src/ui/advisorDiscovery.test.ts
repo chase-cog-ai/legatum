@@ -331,6 +331,14 @@ describe('feature discovery', () => {
       { order: { type: 'DeclareWar', against: leader }, effective_turn: view.turn, cost: 0 },
       { order: { type: 'ProposeTreaty', to: enemy, kind: 'Alliance' }, effective_turn: view.turn + 1, cost: 0, upkeep: 1 },
     ] as typeof view.diplomacy.actions;
+    // Only while the strip's button reads Join the coalition: with no pact open to you it declares War instead.
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    const pact = { target: leader, members: [enemy], strength: 0, target_strength: 900, launch_percent: 100 };
+    view.diplomacy.pact = { ...pact, members: [enemy, view.team] };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    view.diplomacy.pact = { ...pact, join_blocked: 'not now' };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    view.diplomacy.pact = pact;
     const advice = discoverySuggestion(ctx, seen, [], {});
     expect(advice).toMatchObject({ id: 'coalition', acknowledge: true, steps: [{ target: { kind: 'control', name: 'coalition' } }] });
     expect(advice!.steps[0].instruction).toBe('Click Join the coalition under their row in the Victory race.');
@@ -348,6 +356,32 @@ describe('feature discovery', () => {
     ctx.orders = [{ type: 'DeclareWar', against: leader }];
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
     ctx.orders = [];
+  });
+
+  it('with nobody to ally with, points at Join the coalition as a pledge to the pact, until joined', async () => {
+    const { ctx, view } = await fixture();
+    const others = [...new Set(view.players.map((p) => p.team))].filter((t) => t !== view.team);
+    const [leader] = others;
+    view.diplomacy.met = [view.team, ...others];
+    view.standings = view.standings.map((x) => ({ ...x, target: 10, vp: x.team === leader ? 5 : 2 }));
+    view.diplomacy.relations = view.diplomacy.relations.map((r) => ({ ...r, state: 'Peace' as const, security: null }));
+    view.diplomacy.actions = [{ order: { type: 'DeclareWar', against: leader }, effective_turn: view.turn, cost: 0 }] as typeof view.diplomacy.actions;
+    // Without a pact to join there is nothing to teach on this path.
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    const pact = { target: leader, members: [] as number[], strength: 0, target_strength: 900, launch_percent: 100 };
+    view.diplomacy.pact = pact;
+    const advice = discoverySuggestion(ctx, seen, [], {});
+    expect(advice).toMatchObject({ id: 'coalition', steps: [{ target: { kind: 'control', name: 'coalition' } }] });
+    expect(advice!.why).toContain('Joining is free;');
+    // Not once a pledge is queued (and the pledge counts as using the feature), once a member, or when joining is blocked.
+    ctx.orders = [{ type: 'Coalition', against: leader, join: true }];
+    expect(discoveriesUsed(ctx.orders)).toContain('coalition');
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    ctx.orders = [];
+    view.diplomacy.pact = { ...pact, members: [view.team] };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
+    view.diplomacy.pact = { ...pact, join_blocked: 'not now' };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
   });
 
   it('teaches opening Diplomacy from the right sidebar after meeting a rival, and suppresses before contact or once used', async () => {

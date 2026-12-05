@@ -874,6 +874,21 @@ export interface PactView {
   launch_percent: number;
   /** Why your team can't join; omitted when it may, or already belongs. */
   join_blocked?: string;
+  /** One row per member before a launch: its army, tiles from its nearest city to one of the target's, and the points it adds to `strength`. */
+  parts?: PactPart[];
+}
+export interface PactPart {
+  team: TeamId;
+  army: number;
+  /** Tiles to the target's nearest city, sent only between 9 and 15 tiles, where `reach` already implies it. */
+  distance?: number;
+  /** Percent of `army` that reaches the target (0 when not `counted`). */
+  reach: number;
+  /** The side with no city to measure from: the member, else the target. */
+  no_city?: TeamId;
+  /** False when the member can't declare War on the target now: its army doesn't count. */
+  counted: boolean;
+  points: number;
 }
 export interface DiplomacyView {
   /** The coalition against the race leader (rules 97). Omitted when there is none and nobody leads by enough. */

@@ -3,7 +3,7 @@
 // own PlayerView only; every sentence about a rule comes from the diplomacy actions the engine already validated.
 import { headNameIfMet, isTeamAlive, unmetTeam } from './empires';
 import { relationWith, warDeclaration } from './diplomacy';
-import type { DiplomaticAction, Order, PactView, PlayerView, TeamId } from './types';
+import type { DiplomaticAction, Order, PactPart, PactView, PlayerView, TeamId } from './types';
 
 /** A team this many VP short of its target is "close": the near-victory warning's threshold. */
 export const NEAR_VP = 2;
@@ -126,6 +126,41 @@ export function pactFigure(pact: PactView): string {
 }
 
 /**
+ * The pact figure's breakdown (pillar 5): one row per member, "The Celts: 600 army points, 12 tiles away" with the points it
+ * adds, then the total against the launch line. Null with no rows (before anyone joins, or after the launch).
+ */
+export function pactBreakdown(view: PlayerView, pact: PactView): { rows: [string, number][]; total: number; need: number } | null {
+  if (!pact.parts?.length) return null;
+  const name = (t: TeamId) => (t === view.team ? 'You' : headNameIfMet(view, t).replace(/^the /, 'The '));
+  // Why a row's points differ from its army, on the row itself (pillar 5).
+  const why = (p: PactPart) => {
+    const them = pact.target === view.team ? 'you' : 'them';
+    if (!p.counted) return `can't declare War on ${them} yet`;
+    if (p.no_city !== undefined) return p.no_city === p.team ? (p.team === view.team ? 'have no cities' : 'has no cities') : `${them === 'you' ? 'you have' : 'they have'} no cities`;
+    // An exact distance only between the bands, where the percent already gives it away.
+    if (p.reach >= 100) return 'within 8 tiles, counts in full';
+    if (p.reach <= 0 || p.distance === undefined) return '16 or more tiles away, too far to count';
+    return `${p.distance} tiles away, counts ${p.reach}%`;
+  };
+  return {
+    rows: pact.parts.map((p) => [`${name(p.team)}: ${p.army.toLocaleString('en-US')}, ${why(p)}`, p.points]),
+    total: pact.strength,
+    need: Math.ceil((pact.target_strength * pact.launch_percent) / 100),
+  };
+}
+
+/** Why a figure can be enough and still wait: a launch on army points needs two members who can declare War. */
+export function pactTwoNote(pact: PactView): string {
+  if (pact.members.length < 2) return ' Army points only count with two members.';
+  const able = pact.parts ? pact.parts.filter((p) => p.counted).length : pact.members.length;
+  return able < 2 ? ' Army points only count with two members who can declare War.' : '';
+}
+
+/** Under the breakdown: how distance scales a member's army (core `pact::FULL_REACH` and `NO_REACH`). */
+export const pactReachRule = (againstYou: boolean) =>
+  `An army counts in full from a city within 8 tiles of ${againstYou ? 'yours' : 'theirs'}, less with distance, and not at all from 16 tiles.`;
+
+/**
  * The coalition's facts in one line, or null before anyone joins: "Coalition: you, the Celts. Army points near them:
  * 820 of 1,160." / "...: 410 of 1,160. Army points only count with two members." / "The coalition is at War with them: you, the Celts."
  * The rule itself is in the Join button's tooltip and in the Guide.
@@ -141,7 +176,7 @@ export function pactLine(view: PlayerView, pact: PactView): string | null {
       joining.length === 1 && joining[0] === view.team ? 'You declare War next turn.'
         : joining.length ? `Declaring War next turn: ${joining.map(name).join(', ')}.` : ''].filter(Boolean).join(' ');
   }
-  return `Coalition: ${names}. Army points near them: ${pactFigure(pact)}.${pact.members.length < 2 ? ' Army points only count with two members.' : ''}`;
+  return `Coalition: ${names}. Army points near them: ${pactFigure(pact)}.${pactTwoNote(pact)}`;
 }
 
 /**
@@ -196,7 +231,7 @@ export function pactAgainstYouLine(view: PlayerView, pact: PactView): { head: st
   }
   return {
     head: `Coalition against you: ${names}.`,
-    detail: `Their army points near you: ${pactFigure(pact)}.${pact.members.length < 2 ? ' Army points only count with two members.' : ''}`,
+    detail: `Their army points near you: ${pactFigure(pact)}.${pactTwoNote(pact)}`,
   };
 }
 

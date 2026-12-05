@@ -2028,6 +2028,7 @@ mod tests {
                 target_strength: 0,
                 launch_percent: 100,
                 join_blocked: None,
+                parts: Vec::new(),
             };
         let on = |v: &PlayerView| {
             let mut p = planner(v, 0);

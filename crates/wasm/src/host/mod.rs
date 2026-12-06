@@ -2649,6 +2649,39 @@ mod tests {
     }
 
     #[test]
+    fn the_stand_in_plans_only_while_the_player_is_away() {
+        let mut host = two_seat_host();
+        let (a, _ra) = peer(&mut host);
+        let (b, _rb) = peer(&mut host);
+        join_as(&mut host, a, 0, "Ada");
+        join_as(&mut host, b, 1, "Bo");
+        let away = PlayerId(1);
+        let resolved =
+            |host: &Host| host.game.as_ref().unwrap().session.last_orders()[&away].clone();
+        host.disconnect(b);
+        for _ in 0..3 {
+            let m = ready(&host, true);
+            host.message(a, m).unwrap();
+            assert!(
+                !resolved(&host).is_empty(),
+                "Hard gave the away seat orders"
+            );
+        }
+        assert!(host.game.as_ref().unwrap().seats[1].orders.is_empty());
+        let (b, _rb) = peer(&mut host);
+        join_as(&mut host, b, 1, "Bo");
+        for id in [a, b] {
+            let m = ready(&host, true);
+            host.message(id, m).unwrap();
+        }
+        assert_eq!(host.game.as_ref().unwrap().session.state.turn, 5);
+        assert!(
+            resolved(&host).is_empty(),
+            "back in his seat, his empty turn is his own"
+        );
+    }
+
+    #[test]
     fn guest_names_are_cleaned_the_same_in_the_seat_history_and_staging() {
         assert_eq!(
             clean_name("  Ada \u{202E}Lovelace\u{200B}\n\t Byron "),
@@ -2837,7 +2870,8 @@ mod tests {
         join(&mut restored, a, 0);
         join(&mut restored, b, 1);
         restored.message(a, ready(&restored, true)).unwrap();
-        restored.disconnect(b);
+        // Both stay connected: a seat left empty would be played by the Hard stand-in.
+        restored.message(b, ready(&restored, true)).unwrap();
         assert_eq!(restored.status(true).turn, 3);
         let orders = native.ai_orders();
         native.step(&orders);

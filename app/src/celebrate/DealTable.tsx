@@ -123,8 +123,9 @@ function Verdict({ view, team, kind, gold, gpt, hasResources, quote, retry }: {
   }
   if (quote.status === 'none') {
     const text = quote.reason === 'human' ? `${name} is a player: they answer for themselves.`
-      : quote.reason === 'gpt' ? 'This game can’t price Gold a turn. Remove it to see their answer.'
-        : quote.reason === 'resources' ? 'This game can’t price strategic resources or Trade deals here.'
+      : quote.reason === 'unsupported' ? `Live price quotes aren’t available for ${name} in this mode.`
+        : quote.reason === 'gpt' ? 'This game can’t price Gold a turn. Remove it to see their answer.'
+          : quote.reason === 'resources' ? 'This game can’t price strategic resources or Trade deals here.'
           : null;
     return text ? <p className="dt-verdict muted" role="status" data-testid="deal-verdict">{text}</p> : null;
   }
@@ -133,7 +134,13 @@ function Verdict({ view, team, kind, gold, gpt, hasResources, quote, retry }: {
   const q = quote.quote;
   const treaty = treatyLabel(kind);
   if (q.no_answer) return <p className="dt-verdict no" role="status" data-testid="deal-verdict" data-verdict="no">{name} won’t answer any {treaty} offer this turn.</p>;
-  if (!q.acceptable) return <p className="dt-verdict no" role="status" data-testid="deal-verdict" data-verdict="no">{name} refuses {treaty} right now, whatever the Gold.</p>;
+  if (!q.acceptable) {
+    return <p className="dt-verdict no" role="status" data-testid="deal-verdict" data-verdict="no">
+      {q.reason
+        ? <><strong>{name} refuses {treaty} right now.</strong> {q.reason}</>
+        : `${name} won’t take ${treaty} on these terms right now.`}
+    </p>;
+  }
   const price = q.gold > 0 ? `you pay ${q.gold} Gold` : q.gold < 0 ? `they pay you up to ${-q.gold} Gold` : 'no Gold either way';
   const withTerms = hasResources
     ? ', with the terms on the table'

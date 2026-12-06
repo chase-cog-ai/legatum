@@ -297,8 +297,20 @@ impl Game {
                 reserved: s.token.is_some(),
                 ready: s.ready,
                 orders: s.orders.len(),
+                stand_in: self.stand_in(s),
             })
             .collect()
+    }
+
+    /// A living seat whose player joined and then left, with nothing staged for this turn: a
+    /// Hard AI plays its turn. Orders staged before leaving are played as they are.
+    fn stand_in(&self, seat: &Seat) -> bool {
+        let state = &self.session.state;
+        seat.joined
+            && seat.connection.is_none()
+            && seat.orders.is_empty()
+            && !state.finished
+            && state.player(seat.player).alive
     }
 
     /// Expiry supplies readiness, but never bypasses seat participation or game-over checks.
@@ -937,6 +949,7 @@ impl Host {
                 }
             }
             s.connection = Some(connection);
+            game.session.end_stand_in(s.player);
             s.joined = true;
             s.joined_at = Some((connection, turn));
             s.ready = false;
@@ -1175,9 +1188,14 @@ impl Host {
             .map(|s| player_view(&game.session.state, s.player))
             .collect();
         let mut orders = game.session.ai_orders();
-        for seat in &mut game.seats {
-            orders.insert(seat.player, std::mem::take(&mut seat.orders));
-            seat.ready = false;
+        for i in 0..game.seats.len() {
+            let staged = if game.stand_in(&game.seats[i]) {
+                game.session.stand_in_orders(game.seats[i].player)
+            } else {
+                std::mem::take(&mut game.seats[i].orders)
+            };
+            orders.insert(game.seats[i].player, staged);
+            game.seats[i].ready = false;
         }
         game.turn_deadline = None;
         game.turn_seconds_left = None;

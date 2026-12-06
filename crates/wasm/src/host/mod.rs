@@ -182,6 +182,10 @@ struct Seat {
     name: String,
     connection: Option<ConnectionId>,
     joined: bool,
+    /// The seat's player was connected and dropped out, and nobody has taken the seat since: a
+    /// Hard AI plays for him (`Game::stand_in`). Not saved, and cleared when the host removes
+    /// the player or opens the seat, since then nobody is coming back to it.
+    away: bool,
     token: Option<String>,
     ready: bool,
     orders: Vec<Order>,
@@ -229,6 +233,7 @@ impl Game {
                     .map_or_else(|| p.name.clone(), |s| s.name.clone()),
                 connection: None,
                 joined: false,
+                away: false,
                 token: None,
                 ready: false,
                 orders: Vec::new(),
@@ -302,11 +307,11 @@ impl Game {
             .collect()
     }
 
-    /// A living seat whose player joined and then left, with nothing staged for this turn: a
-    /// Hard AI plays its turn. Orders staged before leaving are played as they are.
+    /// A living seat whose player dropped out, with nothing staged for this turn: a Hard AI
+    /// plays its turn. Orders staged before leaving are played as they are.
     fn stand_in(&self, seat: &Seat) -> bool {
         let state = &self.session.state;
-        seat.joined
+        seat.away
             && seat.connection.is_none()
             && seat.orders.is_empty()
             && !state.finished
@@ -668,6 +673,7 @@ impl Host {
         {
             seat.connection = None;
             seat.ready = false;
+            seat.away = true;
         }
     }
 
@@ -741,6 +747,7 @@ impl Host {
             }
             s.token = None;
             s.ready = false;
+            s.away = false;
             s.orders.clear();
             return Ok(());
         }
@@ -805,6 +812,7 @@ impl Host {
             s.ready = false;
             s.orders.clear();
             s.joined = true;
+            s.away = false;
             s.joined_at = None;
             let old = s.connection.take();
             if let Some(old) = old {
@@ -949,6 +957,7 @@ impl Host {
                 }
             }
             s.connection = Some(connection);
+            s.away = false;
             game.session.end_stand_in(s.player);
             s.joined = true;
             s.joined_at = Some((connection, turn));

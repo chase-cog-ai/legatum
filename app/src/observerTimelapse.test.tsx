@@ -2,10 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { fitWorldCamera, FIT_MIN_ZOOM, MAX_ZOOM, MIN_ZOOM, zoomCamera } from './map/gestures';
-import { createObserverState, INACTIVE_OBSERVER, isTimelapseSpeed, OBSERVER_SPEEDS } from './observer';
+import { createObserverState, INACTIVE_OBSERVER, isTimelapseSpeed, OBSERVER_SPEEDS, observerStepDelayMs } from './observer';
 import { timelapseFilename, startTimelapseRecording } from './timelapseRecorder';
 import { ObserverBar } from './ui/ObserverBar';
 import { handleGameKey } from './screens/gameKeyHandler';
+import { returnFocusAfterPointer } from './gameplayKeys';
+import { newLobby, setSlot } from './lobby';
 import { useGame, INACTIVE_SPECTATOR } from './store';
 import type { PlayerView } from './types';
 
@@ -91,6 +93,59 @@ describe('Observer timelapse state & hotkeys', () => {
     expect(isTimelapseSpeed({ ...obs, speed: 8 })).toBe(true);
   });
 
+  it('uses actual remaining renderer timeline and keeps base cadence when completed or motion is disabled', () => {
+    const t0 = 10_000;
+    // Quiet turn stays at the base interval (900ms at 1x).
+    expect(observerStepDelayMs(1, null, t0, false)).toBe(900);
+    expect(observerStepDelayMs(1, { start: t0, duration: 400, plan: null }, t0, false)).toBe(900);
+
+    // Fresh two-phase combat turn uses renderer's actual plan.total (covering volley, moves, clashes, deaths, captures).
+    const twoPhase = {
+      start: t0,
+      duration: 500,
+      plan: { total: 2300 },
+    };
+    expect(observerStepDelayMs(1, twoPhase, t0, false)).toBe(2300 + 120);
+    expect(observerStepDelayMs(2, twoPhase, t0, false)).toBe(2300 + 60);
+    // Mid-animation only waits for the remaining time.
+    expect(observerStepDelayMs(2, twoPhase, t0 + 1500, false)).toBe(800 + 60);
+    // Completed 10-second-old animation immediately uses base cadence (400ms at 2x, 900ms at 1x).
+    expect(observerStepDelayMs(2, twoPhase, t0 + 10_000, false)).toBe(400);
+    expect(observerStepDelayMs(1, twoPhase, t0 + 10_000, false)).toBe(900);
+    // Motion disabled (Map animations Off or prefers-reduced-motion) always retains base cadence.
+    expect(observerStepDelayMs(2, twoPhase, t0, true)).toBe(400);
+    expect(observerStepDelayMs(1, twoPhase, t0, true)).toBe(900);
+    // 8x timelapse skips animations and keeps 16ms cadence.
+    expect(observerStepDelayMs(8, twoPhase, t0, false)).toBe(16);
+  });
+
+  it('resumes playback at normal 2x cadence (400ms) when the stored animation already finished', () => {
+    vi.useFakeTimers();
+    const stepSpy = vi.fn();
+    const origStep = useGame.getState().observerStepForward;
+    try {
+      const staleStart = performance.now() - 10_000;
+      useGame.setState({
+        screen: 'game',
+        views: [mockView(5)],
+        seat: 0,
+        observer: { ...createObserverState(5, '{}', 'h'), speed: 2, playing: false },
+        anim: { start: staleStart, duration: 1200, paths: new Map(), plan: { total: 2300 } as never, moments: null },
+        observerStepForward: stepSpy,
+      });
+
+      useGame.getState().observerPlay();
+      vi.advanceTimersByTime(399);
+      expect(stepSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(stepSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      useGame.getState().observerPause();
+      useGame.setState({ observerStepForward: origStep, anim: null });
+      vi.useRealTimers();
+    }
+  });
+
   it('handles F (fit world), H (clean HUD), and Escape (restore HUD) in observer mode', () => {
     useGame.setState({
       views: [mockView(7)],
@@ -139,6 +194,52 @@ describe('ObserverBar timelapse controls & Clean HUD pill', () => {
     // Sparta (24 VP) leads Rome (18 VP); eliminated Egypt is excluded.
     const names = Array.from(pill.querySelectorAll('.obs-clean-name')).map((n) => n.textContent);
     expect(names).toEqual(['Sparta', 'Rome']);
+  });
+
+  it('switching Seat 1 to AI in Single Player lobby automatically enables observer mode', () => {
+    const solo = newLobby('solo', '42');
+    expect(solo.observer).toBeFalsy();
+    const allAi = setSlot(solo, 0, { kind: 'ai' });
+    expect(allAi.observer).toBe(true);
+    expect(allAi.training).toBe(false);
+    expect(allAi.slots[0].kind).toBe('ai');
+    const back = setSlot(allAi, 0, { kind: 'you' });
+    expect(back.observer).toBe(false);
+    expect(back.slots[0].kind).toBe('you');
+  });
+
+  it('clicking 1x speed or God view select inside its label does not steal focus back to the map', () => {
+    const map = document.createElement('canvas');
+    map.setAttribute('data-game-map', '');
+    map.tabIndex = 0;
+    document.body.appendChild(map);
+
+    useGame.setState({
+      views: [mockView(4)],
+      seat: 0,
+      observer: createObserverState(4, '{}', 'h'),
+    });
+    const { getByTestId } = render(<ObserverBar />);
+    const speedSel = getByTestId('obs-speed') as HTMLSelectElement;
+    const perspSel = getByTestId('obs-perspective') as HTMLSelectElement;
+
+    try {
+      speedSel.focus();
+      expect(document.activeElement).toBe(speedSel);
+      const speedClick = new MouseEvent('click', { bubbles: true, detail: 1 });
+      Object.defineProperty(speedClick, 'target', { value: speedSel });
+      returnFocusAfterPointer(speedClick);
+      expect(document.activeElement).toBe(speedSel);
+
+      perspSel.focus();
+      expect(document.activeElement).toBe(perspSel);
+      const perspClick = new MouseEvent('click', { bubbles: true, detail: 1 });
+      Object.defineProperty(perspClick, 'target', { value: perspSel });
+      returnFocusAfterPointer(perspClick);
+      expect(document.activeElement).toBe(perspSel);
+    } finally {
+      map.remove();
+    }
   });
 });
 

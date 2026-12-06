@@ -1,4 +1,5 @@
 import type { GameClient } from './client';
+import { useCombatFx } from './feel';
 import type { PlayerId, PlayerView, TurnResult } from './types';
 
 /** Omniscient God view ('god') or a specific AI empire's fogged seat (PlayerId). */
@@ -68,6 +69,42 @@ export function createObserverState(turn: number, save: string, hash: string): O
 /** At 8× timelapse speed, skip unit/combat glide animations and audio chatter so turns snap cleanly. */
 export function isTimelapseSpeed(obs: ObserverState): boolean {
   return obs.active && obs.speed >= 8;
+}
+
+export interface ObserverAnimTiming {
+  start: number;
+  duration: number;
+  plan?: { total: number } | null;
+  moments?: { total: number } | null;
+}
+
+export function isMapMotionDisabled(): boolean {
+  if (!useCombatFx.getState().enabled) return true;
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Delay before advancing to the next turn during Observer playback.
+ * Uses the renderer's actual remaining animation timeline (`plan.total`, `moments.total`,
+ * `duration`, minus elapsed `now - anim.start`) so multi-phase ranged + movement/melee/death/capture
+ * turns play through cleanly at normal viewing speeds without stalling on already-finished
+ * animations or when Map animations / reduced motion are disabled.
+ */
+export function observerStepDelayMs(
+  speed: ObserverSpeed,
+  anim: ObserverAnimTiming | null | undefined,
+  now: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  motionDisabled: boolean = isMapMotionDisabled(),
+): number {
+  const base = OBSERVER_INTERVAL_MS[speed];
+  if (!anim || speed >= 8 || motionDisabled) return base;
+  const totalMs = Math.max(anim.duration, anim.plan?.total ?? 0, anim.moments?.total ?? 0);
+  const elapsed = Math.max(0, now - anim.start);
+  const remaining = Math.max(0, totalMs - elapsed);
+  if (remaining <= 0) return base;
+  if (speed <= 1) return Math.max(base, remaining + 120);
+  if (speed === 2) return Math.max(base, remaining + 60);
+  return Math.max(base, Math.min(remaining, 600));
 }
 
 /** Read the active perspective's view from the engine without mutating state. */

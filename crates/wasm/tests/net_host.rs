@@ -901,11 +901,17 @@ fn hard_ai_stands_in_for_an_absent_player_until_they_rejoin() {
         "a connected player who gives no orders researches nothing"
     );
     assert!(
+        idle.cities
+            .values()
+            .all(|c| c.owner != away || (c.producing.is_none() && c.buildings.is_empty())),
+        "and builds nothing"
+    );
+    assert!(
         state.player(away).researching.is_some()
             && state
                 .cities
                 .values()
-                .any(|c| c.owner == away && c.producing.is_some()),
+                .any(|c| c.owner == away && (c.producing.is_some() || !c.buildings.is_empty())),
         "the stand-in chose research and production for the absent seat"
     );
     assert!(

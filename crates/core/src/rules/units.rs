@@ -588,6 +588,9 @@ pub fn pillage_blocker(
     if improvement == ImprovementKind::Aquaculture {
         return Some("aquaculture cannot be pillaged".into());
     }
+    if improvement == ImprovementKind::FishingBoats {
+        return Some("fishing boats cannot be pillaged".into());
+    }
     if t.pillaged {
         return Some("this improvement is already pillaged".into());
     }
@@ -724,15 +727,10 @@ fn check_known_path(
         if prev.distance(h) != 1 || !seen.insert(h) {
             return Err("route must step between neighbouring tiles without loops".into());
         }
-        if view
-            .tile(h)
-            .and_then(|t| t.terrain)
-            .and_then(Terrain::move_cost)
-            .is_none()
-        {
-            return Err("route must use explored, passable land".into());
+        if view.tile_move_cost_for(view.me, h).is_none() {
+            return Err("route must use explored, passable terrain".into());
         }
-        if view.movement_path(view.me, kind, prev, h).as_deref() != Some(&[h]) {
+        if !view.can_step_borders(view.me, kind, prev, h) {
             return Err(closed_borders(view, "route crosses closed borders", h));
         }
         let enemy = |owner: PlayerId| view.at_war(view.me, owner);
@@ -750,11 +748,11 @@ fn check_known_path(
 
 fn check_known_move(view: &PlayerView, kind: UnitKind, from: Hex, to: Hex) -> Result<(), String> {
     let tile = view.tile(to).ok_or("destination is off the map")?;
-    let Some(terrain) = tile.terrain else {
+    if tile.terrain.is_none() {
         // An unknown destination is an exploration order, never a terrain probe.
         return Ok(());
-    };
-    if terrain.move_cost().is_none() {
+    }
+    if view.tile_move_cost_for(view.me, to).is_none() {
         return Err("destination is impassable".into());
     }
     // find_path uses Map only for coordinates/dimensions. Every movement cost comes
@@ -762,7 +760,7 @@ fn check_known_move(view: &PlayerView, kind: UnitKind, from: Hex, to: Hex) -> Re
     if view.movement_path(view.me, kind, from, to).is_none() {
         return Err(closed_borders(
             view,
-            "destination cannot be reached over land with the current borders",
+            "destination cannot be reached with the current borders",
             to,
         ));
     }
@@ -791,9 +789,9 @@ fn check_automation(
         let cost = view
             .tile(to)
             .filter(|t| t.explored)
-            .and_then(crate::view::TileView::move_cost);
+            .and_then(|_| view.unit_step_cost_from(u, from, to));
         let Some(cost) = cost else {
-            return Err("auto-explore route must use known land".into());
+            return Err("auto-explore route must use known passable terrain".into());
         };
         if from.distance(to) != 1
             || !visited.insert(to)
@@ -805,7 +803,7 @@ fn check_automation(
         }
         // Adjacent routes must use the mover's same border/egress rule. Checking
         // can_enter alone would forbid legal steps out of newly closed territory.
-        if view.movement_path(u.owner, u.kind, from, to).as_deref() != Some(&[to]) {
+        if !view.can_step_borders(u.owner, u.kind, from, to) {
             return Err("auto-explore route crosses closed borders".into());
         }
         moves = (moves - cost).max(0);
@@ -814,15 +812,15 @@ fn check_automation(
     Ok(())
 }
 
-fn check_move(state: &GameState, from: Hex, to: Hex) -> Result<(), String> {
+fn check_move(state: &GameState, owner: PlayerId, from: Hex, to: Hex) -> Result<(), String> {
     if !state.map.contains(to) {
         return Err("destination is off the map".into());
     }
-    if state.map.move_cost(to).is_none() {
+    if state.tile_move_cost_for(owner, to).is_none() {
         return Err("destination is impassable".into());
     }
-    if path::land_path(&state.map, from, to).is_none() {
-        return Err("destination cannot be reached over land".into());
+    if path::find_path(&state.map, from, to, |h| state.tile_move_cost_for(owner, h)).is_none() {
+        return Err("destination cannot be reached".into());
     }
     Ok(())
 }
@@ -841,15 +839,26 @@ pub fn reset_turn(state: &mut GameState) {
             .players
             .get(u.owner.0 as usize)
             .map_or(Faction::India, |p| p.faction);
-        // A unit that starts its turn on a road gets extra moves: +2 with Railways, else +1.
-        let road = if !state.map.is_road(u.pos) {
-            0
-        } else if railways.get(u.owner.0 as usize).copied().unwrap_or(false) {
-            data::RAILWAY_MOVES
+        // A unit that starts its turn on a road gets extra moves (+2 with Railways, else +1);
+        // an embarked unit starting its turn on Coast gets +1 move (`data::COAST_MOVES`).
+        let bonus = if state.map.is_road(u.pos) {
+            if railways.get(u.owner.0 as usize).copied().unwrap_or(false) {
+                data::RAILWAY_MOVES
+            } else {
+                data::ROAD_MOVES
+            }
+        } else if state
+            .map
+            .get(u.pos)
+            .is_some_and(|t| t.terrain == Terrain::Coast)
+        {
+            data::COAST_MOVES
         } else {
-            data::ROAD_MOVES
+            0
         };
-        u.moves_left = rules.unit_moves_made_by(faction, faction, u.kind) + road;
+        u.moves_left = rules.unit_moves_made_by(faction, faction, u.kind)
+            + bonus
+            + super::promotion::movement_bonus(&u.promotions);
         u.acted = false;
         if u.automation.is_some() {
             u.goto = None;
@@ -866,6 +875,45 @@ pub fn apply_unit_orders(
 ) -> UnitPlan {
     let mut plan = UnitPlan::default();
     let declared = declared_wars(state, orders);
+    // Free-action veteran promotions resolve first so perk bonuses (including +1 movement)
+    // and +20 HP healing apply immediately before the unit's normal action this turn.
+    for (&player, os) in orders {
+        let mut promoted = BTreeSet::new();
+        for order in os.iter() {
+            let Order::PromoteUnit { unit: id, perk } = order else {
+                continue;
+            };
+            let fail = |reason: String| Event::OrderFailed { player, reason };
+            if !promoted.insert(*id) {
+                events.push(fail(format!(
+                    "Unit {} already had a promotion order this turn; extra order ignored",
+                    id.0
+                )));
+                continue;
+            }
+            match super::promotion::check_promote(state, player, *id, *perk) {
+                Ok(()) => {
+                    let u = state.units.get_mut(id).expect("unit");
+                    let kind = u.kind;
+                    let pos = u.pos;
+                    u.promotions.push(*perk);
+                    let before_hp = u.hp;
+                    u.hp = (u.hp + super::promotion::PROMOTION_HEAL_HP).min(data::UNIT_HP);
+                    let healed = u.hp - before_hp;
+                    u.moves_left += super::promotion::movement_bonus(&[*perk]);
+                    events.push(Event::UnitSpecialized {
+                        unit: *id,
+                        owner: player,
+                        unit_kind: kind,
+                        perk: *perk,
+                        healed,
+                        at: pos,
+                    });
+                }
+                Err(r) => events.push(fail(format!("Promotion of unit {} failed: {r}", id.0))),
+            }
+        }
+    }
     for (&player, os) in orders {
         let mut acted = BTreeSet::new();
         let mut view = None;
@@ -986,7 +1034,7 @@ pub fn apply_unit_orders(
                         });
                     }
                 }
-                Order::MoveUnit { to, .. } => match check_move(state, pos, *to) {
+                Order::MoveUnit { to, .. } => match check_move(state, player, pos, *to) {
                     Ok(()) => {
                         let target = explicit_attack_target(state, player, kind, *to, &declared);
                         plan.note_attack(state, id, *to, target, &declared);
@@ -1138,6 +1186,12 @@ pub fn apply_unit_orders(
     plan
 }
 
+/// The fixed reward slot (0..=23) of the ruin on `pos` in the game with `seed`: Gold below 9,
+/// Science 9..=17, population 18..=19, a Scout 20..=23 (each falls back to Gold).
+pub fn ruin_roll(seed: u64, pos: Hex) -> i64 {
+    Rng::derive(seed, &[purpose::RUINS, pos.q as u64, pos.r as u64]).range(0, 23)
+}
+
 /// Explore the ruin under `unit`; Athens also gain 20 Science.
 pub fn explore_ruin(state: &mut GameState, unit: UnitId, events: &mut Vec<Event>) {
     let (owner, pos) = {
@@ -1152,11 +1206,9 @@ pub fn explore_ruin(state: &mut GameState, unit: UnitId, events: &mut Vec<Event>
         Some(t) if t.ruin => t.ruin = false,
         _ => return,
     }
-    let roll = Rng::derive(
-        state.dice_seed(),
-        &[state.turn as u64, purpose::RUINS, unit.0 as u64],
-    )
-    .range(0, 23);
+    // The reward is fixed per ruin at map generation: it depends only on the game seed and the
+    // ruin's tile, never on the turn or on which unit steps in (rules 103). It stays hidden.
+    let roll = ruin_roll(state.setup.seed, pos);
     let nearest_city = state
         .cities_of(owner)
         .filter(|c| c.population < crate::validation::MAX_POPULATION)
@@ -1354,6 +1406,10 @@ pub fn resting_heal(state: &GameState, u: &crate::state::Unit) -> Breakdown {
             data::HEAL_FIELD
         },
     );
+    let perk_heal = super::promotion::rest_heal_bonus(&u.promotions);
+    if perk_heal > 0 {
+        result.add("Stalwart", perk_heal);
+    }
     result
 }
 
@@ -1453,17 +1509,26 @@ pub fn heal_and_fortify(state: &mut GameState) {
         .filter(|u| !state.unit_in_open_land(u))
         .map(|u| u.id)
         .collect();
+    let on_water: BTreeSet<_> = state
+        .units
+        .values()
+        .filter(|u| state.map.get(u.pos).is_some_and(|t| !t.terrain.is_land()))
+        .map(|u| u.id)
+        .collect();
     for u in state.units.values_mut() {
         if closed.contains(&u.id) {
             u.fortify = 0;
             continue;
+        }
+        if on_water.contains(&u.id) {
+            u.fortify = 0;
         }
         if u.acted {
             continue;
         }
         let heal = heals[&u.id];
         u.hp = (u.hp + heal).min(UNIT_HP);
-        if is_military(u.kind) {
+        if is_military(u.kind) && !on_water.contains(&u.id) {
             u.fortify = (u.fortify + FORTIFY_PER_TURN).min(FORTIFY_MAX);
         }
     }
@@ -2917,6 +2982,67 @@ mod tests {
         // Next turn with no orders: archer stays put instead of walking toward the city.
         let (s2, _) = resolve_units(&s1, &no_orders());
         assert_eq!(s2.units[&archer].pos, archer_pos);
+    }
+
+    #[test]
+    fn move_unit_path_allows_direct_river_crossing_even_when_detour_ties_cost() {
+        let mut s = game(&[0, 1]);
+        let from = hex(2, 2);
+        let to = hex(3, 2);
+        let _u = unit(&mut s, 0, UnitKind::Infantry, from);
+        // Put an unbridged river on the direct edge from -> to (cost 2) so a 2-step
+        // open-ground detour around the river has equal cost (2).
+        s.map.set_river_edge(from, from.direction_to(to).unwrap());
+        let view = crate::view::player_view(&s, PlayerId(0));
+        assert!(view.can_step_borders(PlayerId(0), UnitKind::Infantry, from, to));
+        assert!(
+            check_known_path(&view, UnitKind::Infantry, from, to, &[to]).is_ok(),
+            "direct open-border river crossing must not be rejected as closed borders"
+        );
+        // Closed foreign territory across the river is still rejected when at peace.
+        if let Some(d) = s.diplomacy.as_mut() {
+            for r in &mut d.relations {
+                r.state = crate::diplomacy::RelationState::Peace;
+            }
+        }
+        if let Some(t) = s.map.get_mut(to) {
+            t.owner = Some(PlayerId(1));
+        }
+        let closed_view = crate::view::player_view(&s, PlayerId(0));
+        assert!(!closed_view.can_step_borders(PlayerId(0), UnitKind::Infantry, from, to));
+        assert!(check_known_path(&closed_view, UnitKind::Infantry, from, to, &[to]).is_err());
+    }
+
+    #[test]
+    fn auto_explore_rejects_turn_limited_unbridged_river_crossing() {
+        let mut s = game(&[0, 1]);
+        let start = hex(2, 2);
+        let mid = hex(3, 2);
+        let end = hex(4, 2);
+        let u = unit(&mut s, 0, UnitKind::Infantry, start);
+        // Infantry has 2 moves: start -> mid (1) -> end (1 + 1 unbridged river = 2) exceeds
+        // the 1 move left after entering mid, so auto-explore must reject the 2-step route.
+        s.map.set_river_edge(mid, mid.direction_to(end).unwrap());
+        let view = crate::view::player_view(&s, PlayerId(0));
+        assert!(
+            check_automation(&view, u, Some(Automation::Explore), &[mid, end], None,).is_err(),
+            "auto-explore must reject a turn-limited route that runs out of moves at an unbridged river"
+        );
+        // Bridging both sides removes the extra move, making the 2-step route legal this turn.
+        s.map.get_mut(mid).unwrap().road = 1;
+        s.map.get_mut(end).unwrap().road = 1;
+        let bridged_view = crate::view::player_view(&s, PlayerId(0));
+        assert!(
+            check_automation(
+                &bridged_view,
+                u,
+                Some(Automation::Explore),
+                &[mid, end],
+                None,
+            )
+            .is_ok(),
+            "bridged river removes the extra move so the 2-step auto-explore route fits in 2 moves"
+        );
     }
 }
 

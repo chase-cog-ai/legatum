@@ -120,6 +120,10 @@ describe('feature discovery', () => {
     expect(discoverySuggestion({ ...ctx, placingBuild: { city: city.id, building: 'GreatLibrary', intent: 'build' } }, seen, [], {})).toBeNull();
     d.producing = { kind: 'Building', building: 'Granary' }; d.production_queue = [];
     expect(discoverySuggestion(ctx, seen, [], {})).toMatchObject({ id: 'productionQueue', steps: [{ target: { name: 'queueBuild' } }] });
+    // The instruction names the control the player has: Shift+click with a mouse, + Queue when a touch screen is there too.
+    expect(discoverySuggestion(ctx, seen, [], {})?.steps[0].instruction).toMatch(/^Hold Shift and click Build on .+ to add it to the queue\.$/);
+    expect(discoverySuggestion({ ...ctx, touchQueue: true }, seen, [], {})?.steps[0].instruction).toMatch(/^Click \+ Queue beside .+\.$/);
+    expect(discoverySuggestion({ ...ctx, touch: true, touchQueue: true }, seen, [], {})?.steps[0].instruction).toMatch(/^Tap \+ Queue beside .+\.$/);
     d.producing = { kind: 'Project', project: 'Gold' };
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('productionQueue');
   });
@@ -384,7 +388,7 @@ describe('feature discovery', () => {
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
   });
 
-  it('teaches opening Diplomacy from the right sidebar after meeting a rival, and suppresses before contact or once used', async () => {
+  it('teaches opening Diplomacy from the leader ribbon after meeting a rival, and suppresses before contact or once used', async () => {
     const { ctx, view } = await fixture();
     view.turn = 8; view.research.era = 0;
     const rival = view.players.find((p) => p.team !== view.team)!;
@@ -398,7 +402,7 @@ describe('feature discovery', () => {
     expect(advice).toMatchObject({ id: 'diplomacy', current: 0, acknowledge: true, steps: [
       { target: { kind: 'control', name: 'rivalRow', value: String(rival.team) } },
     ] });
-    expect(advice!.steps[0].instruction).toContain('right sidebar');
+    expect(advice!.steps[0].instruction).toContain('leader ribbon');
     expect(advice!.why).toContain('offer Peace or an Alliance');
     expect(advice!.why).toContain('declare War');
 
@@ -408,7 +412,7 @@ describe('feature discovery', () => {
     view.diplomacy.deals = false;
     expect(discoverySuggestion(ctx, seen, [], {})!.why).not.toContain('Open Borders');
 
-    // Touch phrasing avoids "Click ... right sidebar".
+    // Touch phrasing avoids "Click ... leader ribbon".
     expect(discoverySuggestion({ ...ctx, touch: true }, seen, [], {})!.steps[0].instruction).toContain('Tap');
 
     // Suppressed when a unit/city is selected, when seen/skipped, or once a diplomatic order is queued.
@@ -551,7 +555,7 @@ describe('feature discovery', () => {
     expect(advice!.why).toContain('Open Borders');
     expect(advice!.why).toContain('Gold a turn');
     expect(advice!.why).toContain('What would it take?');
-    expect(advice!.steps[0].instruction).toContain('right sidebar');
+    expect(advice!.steps[0].instruction).toContain('leader ribbon');
     expect(advice!.steps[0].instruction).toContain('Make a deal');
     expect(advice!.why).not.toContain('Offer Peace');
     expect(discoverySuggestion({ ...ctx, touch: true, canSuggestDeal: true }, afterDiplomacy, [], {})!.steps[0].instruction).toContain('Tap');
@@ -881,5 +885,85 @@ describe('feature discovery', () => {
     ctx.selection = { kind: 'unit', id: unit.id };
     expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('autoFire');
     expect(discoverySuggestion(ctx, [...seen, 'autoFire'], [], {})?.id).toBe('waypoints');
+  });
+
+  it('teaches veteran promotions when an own unit first qualifies, and suppresses once used, ordered, seen or skipped', async () => {
+    const { ctx, scout } = await fixture();
+    const unit = scout;
+    unit.kind = 'Spearman';
+    unit.military = true;
+    unit.xp = 15;
+    unit.promotion_choices = ['Bulwark', 'Shock'];
+
+    // Unselected: step 0 selects the unit tile, step 1 targets the inline promotion picker.
+    const unselected = discoverySuggestion(ctx, seen, [], {});
+    expect(unselected?.id).toBe('promotion');
+    expect(unselected?.current).toBe(0);
+    expect(unselected?.why).toContain('20 health');
+    expect(unselected?.why).toContain('free action');
+    expect(unselected?.steps[0].target).toEqual({ kind: 'tile', hex: unit.pos });
+    expect(unselected?.steps[1].target).toEqual({ kind: 'control', name: 'promote' });
+
+    // Selected: advances directly to step 1 targeting the promotion picker.
+    const selected = discoverySuggestion({ ...ctx, selection: { kind: 'unit', id: unit.id } }, seen, [], {});
+    expect(selected?.id).toBe('promotion');
+    expect(selected?.current).toBe(1);
+
+    // Queuing PromoteUnit counts as using the feature and suppresses the lesson.
+    expect(discoveriesUsed([{ type: 'PromoteUnit', unit: unit.id, perk: 'Bulwark' }])).toContain('promotion');
+    expect(discoverySuggestion({ ...ctx, orders: [{ type: 'PromoteUnit', unit: unit.id, perk: 'Bulwark' }] }, seen, [], {})).toBeNull();
+
+    // A normal unit order (like SkipUnit) does NOT suppress promotion because promoting is a free action.
+    expect(discoverySuggestion({ ...ctx, orders: [{ type: 'SkipUnit', unit: unit.id }] }, seen, [], {})?.id).toBe('promotion');
+
+    // Seen or skipped suppresses the lesson.
+    expect(discoverySuggestion(ctx, [...seen, 'promotion'], [], {})?.id).not.toBe('promotion');
+    expect(discoverySuggestion(ctx, seen, ['promotion'], {})?.id).not.toBe('promotion');
+
+    // Without promotion_choices, the lesson does not fire.
+    unit.promotion_choices = null;
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('promotion');
+  });
+
+  it('teaches river Food, crossing cost, road bridges and melee penalty for a Settler near a river or a military unit on one', async () => {
+    const { ctx, view, scout } = await fixture();
+    // Clear any pre-existing rivers so the test controls river placement deterministically.
+    for (const t of view.tiles) t.river = 0;
+    const settler = scout;
+    settler.kind = 'Settler';
+    settler.military = false;
+    ctx.selection = { kind: 'unit', id: settler.id };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('rivers');
+
+    // Place a river edge on a passable explored tile adjacent to the Settler.
+    const riverHex = neighbors(settler.pos).find((h) => tileIndex(h, view.width, view.height) >= 0)!;
+    const ri = tileIndex(riverHex, view.width, view.height);
+    view.tiles[ri] = { ...view.tiles[ri], explored: true, visible: true, terrain: 'Plains', river: 1, landmark: null };
+
+    const settleLesson = discoverySuggestion(ctx, seen, [], {});
+    expect(settleLesson?.id).toBe('rivers');
+    expect(settleLesson?.why).toContain('+1 Food');
+    expect(settleLesson?.why).toContain('+2 for a city');
+    expect(settleLesson?.why).toContain('+1 move');
+    expect(settleLesson?.why).toContain('roads on both sides');
+    expect(settleLesson?.why).toContain('melee');
+    expect(settleLesson?.steps[0].instruction).toBe('Hover over the highlighted river tile to compare its settlement yields.');
+    expect(settleLesson?.steps[0].instruction).not.toContain('crossing rules');
+    expect(settleLesson?.steps[0].target).toEqual({ kind: 'tile', hex: riverHex });
+    expect(discoverySuggestion({ ...ctx, touch: true }, seen, [], {})?.steps[0].instruction).toBe('Tap the highlighted river tile to compare its settlement yields.');
+
+    // Seen or skipped suppresses the lesson.
+    expect(discoverySuggestion(ctx, [...seen, 'rivers'], [], {})?.id).not.toBe('rivers');
+    expect(discoverySuggestion(ctx, seen, ['rivers'], {})?.id).not.toBe('rivers');
+
+    // Also fires for a selected military unit standing on a river tile, where TileCard shows crossing rules.
+    settler.kind = 'Spearman';
+    settler.military = true;
+    settler.pos = riverHex;
+    const milLesson = discoverySuggestion(ctx, seen, [], {});
+    expect(milLesson?.id).toBe('rivers');
+    expect(milLesson?.steps[0].instruction).toBe('Hover over the river tile to inspect its yields and crossing rules.');
+    expect(milLesson?.steps[0].target).toEqual({ kind: 'tile', hex: riverHex });
+    expect(discoverySuggestion({ ...ctx, touch: true }, seen, [], {})?.steps[0].instruction).toBe('Tap the river tile to inspect its yields and crossing rules.');
   });
 });

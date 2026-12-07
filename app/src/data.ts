@@ -89,12 +89,11 @@ export const BUILDING_KINDS: BuildingKind[] = [
   'BletchleyPark',
   'KennedySpaceCenter',
 ];
-/** Every technology in research order: five per era, nine eras (core `eras::TECHS`, exported with the rules). */
+/** Every technology in research order: five or six per era, nine eras (core `eras::TECHS`, exported with the rules). */
 export const TECHS: TechId[] = RULES.techOrder as TechId[];
 export const FACTIONS: Faction[] = ["Switzerland", "India", "Byzantium", "Germany", "Celts", "Mongols", "Sparta", "Athens", "Aztecs", "Egypt", "Rome"];
 export const GREAT_WORK_ICON = 'milestone-great-library';
 export const GREAT_WORK_NAME = 'World wonder';
-export const GREAT_WORK_DESC = 'Complete one of the nine world wonders on a chosen tile. Each can be completed only once in the world. Its holder scores 2 VP, and capturing it transfers those points.';
 export const GREAT_WORK_RULE = 'Complete a world wonder';
 
 const UNIT_DATA = RULES.unitStats as unknown as Record<
@@ -268,73 +267,21 @@ export const BUILDING_STATS: Record<
   Bank: { cost: 200, yields: { gold: 4 }, cityStrength: 0, requires: 'Banking', predecessor: 'Market', minPopulation: 5, summary: '+4 Gold; upgrades your Market', blurb: '+4 Gold' },
   StockExchange: { cost: 360, yields: { gold: 6 }, cityStrength: 0, requires: 'Electricity', predecessor: 'Bank', minPopulation: 8, summary: '+6 Gold; upgrades your Bank', blurb: '+6 Gold, on top of the Market and Bank' },
   Factory: { cost: 440, yields: { production: 5 }, cityStrength: 0, requires: 'Industrialization', predecessor: 'Forge', minPopulation: 6, summary: '+5 Production; upgrades your Forge', blurb: '+5 Production' },
-  UpgradeWalls: { cost: 240, yields: {}, cityStrength: 0, requires: null, warBuilding: true, summary: '+50 Walls for each new level; repairs the Walls', blurb: 'Adds a Walls level, up to one per era you have reached. Walls never heal, so this repairs them.' },
-  MaribDam: { cost: 360, yields: { food: 1 }, cityStrength: 0, requires: 'Masonry', summary: 'World wonder: +1 Food and +2 held VP', blurb: 'Only one can exist. Its holder gains +1 Food in its city and +2 VP.' },
-  GreatLibrary: { cost: 400, yields: { science: 1 }, cityStrength: 0, requires: 'Philosophy', summary: 'World wonder: +1 Science and +2 held VP', blurb: 'Only one can exist. Its holder gains +1 Science in its city and +2 VP; build it in a city with a Library.' },
-  GrandCanal: { cost: 400, yields: { gold: 2 }, cityStrength: 0, requires: 'Machinery', summary: 'World wonder: +2 Gold and +2 held VP', blurb: 'Only one can exist. Its holder gains +2 Gold in its city and +2 VP.' },
-  VenetianArsenal: { cost: 600, yields: { production: 2 }, cityStrength: 0, requires: 'MilitaryEngineering', summary: 'World wonder: +2 Production and +2 held VP', blurb: 'Only one can exist. Its holder gains +2 Production in its city and +2 VP.' },
-  SuezCanal: { cost: 600, yields: { gold: 2 }, cityStrength: 0, requires: 'Railways', summary: 'World wonder: +2 Gold and +2 held VP', blurb: 'Only one can exist. Its holder gains +2 Gold in its city and +2 VP; it needs two Banks, one in its city.' },
-  HighlandParkFordPlant: { cost: 720, yields: { production: 3 }, cityStrength: 0, requires: 'ReplaceableParts', summary: 'World wonder: +3 Production and +2 held VP', blurb: 'Only one can exist. Its holder gains +3 Production in its city and +2 VP; build it in a city with a Factory.' },
-  BletchleyPark: { cost: 780, yields: { science: 3 }, cityStrength: 0, requires: 'Electronics', summary: 'World wonder: +3 Science and +2 held VP', blurb: 'Only one can exist. Its holder gains +3 Science in its city and +2 VP.' },
-  KennedySpaceCenter: { cost: 840, yields: { science: 3 }, cityStrength: 0, requires: 'GuidedMissiles', summary: 'World wonder: +3 Science and +2 held VP', blurb: 'Only one can exist. Its holder gains +3 Science in its city and +2 VP.' },
-  Fab18: { cost: 900, yields: { production: 4 }, cityStrength: 0, requires: 'Robotics', summary: 'World wonder: +4 Production and +2 held VP', blurb: 'Only one can exist. Its holder gains +4 Production in its city and +2 VP.' },
+  UpgradeWalls: { cost: 240, yields: {}, cityStrength: 0, requires: null, warBuilding: true, summary: '+10% Walls health (up to +50%); repairs the Walls', blurb: 'Adds +10% to this city\'s era-scaled Walls bar (up to +50%) and repairs damaged Walls right away.' },
+  MaribDam: { cost: 360, yields: { food: 1 }, cityStrength: 0, requires: 'Masonry', summary: 'World wonder: +1 Food and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +1 Food, and its builder scores +1 VP while holding it.' },
+  GreatLibrary: { cost: 400, yields: { science: 1 }, cityStrength: 0, requires: 'Philosophy', summary: 'World wonder: +1 Science and +1 VP (builder only)', blurb: 'Only one can exist. Gives +1 Science and +1 VP to its builder while held; build it in a city with a Library.' },
+  GrandCanal: { cost: 400, yields: { gold: 2 }, cityStrength: 0, requires: 'Guilds', summary: 'World wonder: +2 Gold and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +2 Gold, and its builder scores +1 VP while holding it.' },
+  VenetianArsenal: { cost: 600, yields: { production: 2 }, cityStrength: 0, requires: 'MilitaryEngineering', summary: 'World wonder: +2 Production and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +2 Production, and its builder scores +1 VP while holding it.' },
+  SuezCanal: { cost: 600, yields: { gold: 2 }, cityStrength: 0, requires: 'SteamPower', summary: 'World wonder: +2 Gold and +1 VP (builder only)', blurb: 'Only one can exist. Gives +2 Gold and +1 VP to its builder while held; needs two Banks, one in its city.' },
+  HighlandParkFordPlant: { cost: 720, yields: { production: 3 }, cityStrength: 0, requires: 'AssemblyLine', summary: 'World wonder: +3 Production and +1 VP (builder only)', blurb: 'Only one can exist. Gives +3 Production and +1 VP to its builder while held; build it in a city with a Factory.' },
+  BletchleyPark: { cost: 780, yields: { science: 3 }, cityStrength: 0, requires: 'Electronics', summary: 'World wonder: +3 Science and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +3 Science, and its builder scores +1 VP while holding it.' },
+  KennedySpaceCenter: { cost: 840, yields: { science: 3 }, cityStrength: 0, requires: 'GuidedMissiles', summary: 'World wonder: +3 Science and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +3 Science, and its builder scores +1 VP while holding it.' },
+  Fab18: { cost: 900, yields: { production: 4 }, cityStrength: 0, requires: 'Robotics', summary: 'World wonder: +4 Production and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +4 Production, and its builder scores +1 VP while holding it.' },
   YamRelayStation: { cost: 600, yields: {}, cityStrength: 0, requires: null, summary: `Links cities by road; whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP`, blurb: `Each Mongol empire gets one. It lays roads to every city on the map, and whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP.` },
   Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Builds roads to cities within 8 tiles, or 12 once you know Railways, including cities founded later. Rivals can use them too.' },
 };
 
-/** What each technology does, in a line (the core table has names, eras and costs). */
-const TECH_BLURB: Record<TechId, string> = {
-  Irrigation: "+1 Food in every city",
-  BronzeWorking: "Unlocks Workshop",
-  Masonry: "Unlocks Walls and the Marib Dam; Quarries +1 Production",
-  Currency: "Unlocks Market",
-  Writing: "Unlocks Library",
-  Mathematics: `Unlocks Phalangite; Spearmen can upgrade. Units can equip Siege using 1 Iron: full damage to Walls up to level I.`,
-  Engineering: "Unlocks Roadworks and Composite Archer; Archers can upgrade",
-  IronWorking: "Unlocks Forge and Cataphract. Mines on a resource improve; Horsemen can upgrade",
-  CodeOfLaws: "Each city claims its best tile 2 tiles out",
-  Philosophy: "Unlocks the Library of Alexandria; +1 Science in every city",
-  Feudalism: "Unlocks Pikeman and Mill; Phalangites can upgrade",
-  Machinery: "Unlocks Crossbowman and the Grand Canal. Workshops gain 1 Production. Siege does full damage to Walls up to level II",
-  Chivalry: "Unlocks Knight and Sparta's Agoge. Cataphracts can upgrade to Knights.",
-  Education: "Library → University",
-  CropRotation: "Wheat Farms and Pastures upgrade; Granaries +1 Food",
-  Gunpowder: "Unlocks Musketman and Arquebusier; Pikemen and Crossbowmen can upgrade. Reveals Niter",
-  Metallurgy: "Unlocks Cuirassier; Knights can upgrade. Siege does full damage to Walls up to level III",
-  MilitaryEngineering: "Unlocks the Venetian Arsenal; upgrading units costs half the Gold",
-  Banking: "Market → Bank",
-  PrintingPress: "+1 Science per Library; +1 Gold per Market",
-  Rifling: "Unlocks Rifleman; Musketmen can upgrade",
-  MilitaryScience: "Unlocks Cavalry; land units cost 10% less Production",
-  Cannonry: "Unlocks Field Cannon; Arquebusiers can upgrade",
-  Industrialization: "Forge → Factory. Reveals Coal",
-  Railways: "Unlocks the Suez Canal. Road start +2 moves. Roadworks link cities within 12 tiles. Mines on a resource gain 1 Production",
-  ReplaceableParts: "Unlocks Trench Infantry and the Highland Park Ford Plant; Riflemen can upgrade. Factories +2 Production",
-  Combustion: "Unlocks Early Tank; Cavalry can upgrade. Oil Wells +1 Gold. Reveals Oil",
-  Steel: `Unlocks Howitzer; Field Cannons can upgrade. Howitzers fire over terrain; their built-in Siege does full damage to Walls up to level V.`,
-  Flight: `Unlocks Biplane (sees ${RULES.aircraftSight} tiles around its city, strikes ${RULES.biplaneStrikeRange} tiles out, guards ${RULES.biplaneGuardRange}); it lives in a city's hangar`,
-  Electricity: "Bank → Stock Exchange",
-  MassMobilisation: "Unlocks Infantry; Trench Infantry can upgrade",
-  Rocketry: "Unlocks Artillery; Howitzers can upgrade",
-  ArmouredWarfare: "Unlocks Tank; Early Tanks can upgrade",
-  AirPower: `Unlocks Fighter (guards a city, strikes ${RULES.fighterStrikeRange} tiles out) and Bomber (strikes ${RULES.bomberRange} tiles out); each Biplane can upgrade to either`,
-  Electronics: "University → Research Lab; unlocks Bletchley Park",
-  MechanisedWarfare: `Unlocks Mechanised Infantry (${RULES.mechanisedInfantryMoves} moves); Infantry can upgrade`,
-  CompositeArmour: "Unlocks Main Battle Tank; Tanks can upgrade",
-  GuidedMissiles: `Unlocks Rocket Artillery (strikes ${RULES.rocketArtilleryRange} tiles out), Air Defence and Kennedy Space Center; Artillery can upgrade`,
-  JetEngines: `Unlocks Jet Fighter (strikes ${RULES.jetFighterStrikeRange} tiles out) and Jet Bomber (strikes ${RULES.jetBomberRange} tiles out); Fighters and Bombers can upgrade`,
-  GreenRevolution: "Mill → Supermarket",
-  AutonomousSystems: "Unlocks Combat Drone and Autonomous Armour; Rocket Artillery and Main Battle Tanks can upgrade. Reveals Silicon",
-  Robotics: "Unlocks Hunter-Killer and Fab 18; Mechanised Infantry can upgrade",
-  FusionPower: "+5 Production in every city. Factories and Research Labs need no Coal or Oil",
-  StealthTechnology: "Jet Fighters and Jet Bombers upgrade to Stealth aircraft; hangars hold 3",
-  RecursiveAi: "Reveals the map to your team; +20% Production in every city",
-};
-
 const TECH_TABLE = RULES.techs as unknown as Record<TechId, { name: string; era: number; cost: number }>;
-
-/** Listed cost and blurb of each technology; core `eras::TECHS`. */
-export const TECH_STATS: Record<TechId, { cost: number; blurb: string }> = Object.fromEntries(TECHS.map((t) => [t, { cost: TECH_TABLE[t].cost, blurb: TECH_BLURB[t] }])) as Record<TechId, { cost: number; blurb: string }>;
 
 /** The era (0-based) each technology belongs to. */
 export const TECH_ERA: Record<TechId, number> = Object.fromEntries(TECHS.map((t) => [t, TECH_TABLE[t].era])) as Record<TechId, number>;
@@ -342,6 +289,8 @@ export const TECH_ERA: Record<TechId, number> = Object.fromEntries(TECHS.map((t)
 /** A unit that starts its turn on a road gets this many extra moves; with Railways, the second (core `ROAD_MOVES`, `RAILWAY_MOVES`). */
 export const ROAD_MOVES = 1;
 export const RAILWAY_MOVES = RULES.railwayMoves;
+/** Extra moves for an embarked unit starting its turn on Coast (core `COAST_MOVES`). */
+export const COAST_MOVES = 1;
 
 /** Tech diffusion: each other living empire that knows a tech takes this much off its cost, up to the cap (core `TECH_DIFFUSION_*`). */
 export const TECH_DIFFUSION_PER_EMPIRE = RULES.techDiffusionPerEmpire;
@@ -378,10 +327,29 @@ export function moveCost(t: Terrain | null): number | null {
   }
 }
 
+/** Technology that unlocks embarking land units onto Coast tiles (core `data::EMBARK_TECH`). */
+export const EMBARK_TECH: TechId = 'Sailing';
+
+/** Whether `owner` (defaults to `view.me`) can embark onto Coast tiles in this viewer-scoped view. */
+export function canEmbarkCoast(view: { me: number; research?: { known?: TechId[] } }, owner?: number): boolean {
+  return (owner ?? view.me) === view.me && view.research?.known?.includes(EMBARK_TECH) === true;
+}
+
 /** Core `Map::move_cost`: a road tile costs 1 whatever its terrain. `road` is the tile's road mask. */
 export function tileMoveCost(t: Terrain | null, road?: number | null): number | null {
   const c = moveCost(t);
   return c !== null && road ? 1 : c;
+}
+
+/** Core `GameState::tile_move_cost_for`: Coast costs 1 (no road bonus) once `owner` knows `Sailing`. */
+export function unitTileMoveCost(
+  view: { me: number; research?: { known?: TechId[] } },
+  t: Terrain | null,
+  road?: number | null,
+  owner?: number,
+): number | null {
+  if (t === 'Coast' && canEmbarkCoast(view, owner)) return 1;
+  return tileMoveCost(t, road);
 }
 
 /** Core `data::chariot_step_cost`: an Egyptian Chariot Archer pays one more than its full moves for rough ground (Forest or Hills without a road), so entering it takes its whole turn. */
@@ -442,9 +410,6 @@ export function decadenceCurveText(rules?: DecadenceRules): string {
   const examples = `For example, ${at.slice(0, -1).join(', ')} and ${at[at.length - 1]}.`;
   return `The cut grows in proportion to your lead, with no maximum. ${examples}`;
 }
-
-/** The blanket rule in plain words, one wording on every surface. */
-export const DECADENCE_RULE = 'The further your empire leads the average empire, the more complacent your people grow. One rate, in proportion to your lead, slows your growth (smaller families) and cuts your Production (sloth), Gold (luxury) and Science (complacency) alike. The same rate is taken from any other income, such as Switzerland\'s interest.';
 
 /** What decadence does not do to Food, one wording (it slows growth instead): nothing is taken, so no city starves. */
 export const DECADENCE_FOOD_RULE = 'Food itself is never cut, so no city starves.';
@@ -703,6 +668,7 @@ export const factionGoalRule = (faction: Faction): string => FACTION_GOAL[factio
 /** What a goal scores, in words: "+2 VP once, kept for good" or "+2 VP while held". */
 export const factionGoalTerms = (faction: Faction): string => {
   const g = FACTION_GOAL[faction];
+  if (faction === 'Byzantium') return `+${goalVp(faction)} VP while the Walls stand`;
   return `+${goalVp(faction)} VP ${g.held ? `while you hold ${g.heldItem ?? 'it'}` : g.live ? 'while held' : 'once, kept for good'}`;
 };
 /** The goal as one line (the picker, the Guide). */
@@ -755,28 +721,14 @@ export const GROWTH_PER_POP: number = RULES.growthPerPop;
 /** Each Settler an empire has trained makes the next one cost this much more (core `data::SETTLER_COST_STEP`). */
 export const SETTLER_COST_STEP: number = RULES.settlerCostStep;
 
-/** Core `data::faction_unavailable_reason`: why `availableToFaction` rejects `item` (validation
- *  errors and greyed-out text). Such items are left out of production choices. */
-export function factionUnavailableReason(item: ProductionItem, faction: Faction): string | null {
-  if (faction === 'Rome' && item.kind === 'Unit' && item.unit === 'Settler') return 'Rome cannot train or buy Settlers; full-health melee veterans can found cities';
-  if (availableToPlayer(faction, item)) return null;
-  if (faction === 'Aztecs' && item.kind === 'Unit' && HORSE_MOUNTED.includes(item.unit)) return AZTEC_NO_HORSES;
-  if (item.kind === 'Project' && item.project === 'Grow') return 'Only Egyptian cities can choose Grow';
-  if (item.kind === 'Project' && item.project === 'Food') return 'Egyptian cities use Grow instead';
-  if (faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) return 'Workshops, Forges and Factories do nothing for Egypt, which has no Production';
-  if (item.kind === 'Building' && item.building === 'RiceStorehouse') return 'No people can build the Rice Storehouse yet';
-  if ((item.kind === 'Building' || item.kind === 'Wonder') && item.building === 'YamRelayStation') return 'Only Mongols can build the Yam Relay Station';
-  if (faction === 'Mongols' && item.kind === 'Building' && isWallsLine(item.building)) return MONGOL_WALLS_REASON;
-  return `Does nothing for ${factionName(faction)}`;
-}
-
 /** Core `improvements`: names, base costs, upgrade techs and terrain yields, generated. */
 export const IMPROVEMENT_INFO = RULES.improvements.kinds as unknown as Record<ImprovementKind, { name: string; upgradedName: string; cost: number; upgradeTech: TechId | null; terrainBaseYields: Yields; terrainUpgradeYields: Yields }>;
 export const IMPROVEMENT_KINDS = Object.keys(IMPROVEMENT_INFO).sort() as ImprovementKind[];
 /** Every improvement has one build-list line; tile-specific yield forecasts stay in More. */
 export const IMPROVEMENT_SUMMARY: Record<ImprovementKind, string> = {
-  Aquaculture: 'Adds Food to a worked Coast tile',
+  Aquaculture: 'Adds Food to a worked Coast tile; cannot be pillaged',
   Farm: 'Adds Food to a worked tile; improves automatically later',
+  FishingBoats: 'Adds Food on Fish and upgrades later. Cannot be pillaged.',
   LumberMill: 'Adds Production to a worked Forest tile; improves automatically later',
   QuartzMine: 'Adds tile yields and Silicon supply',
   Mine: 'Adds Production to a worked tile, plus supply on Iron or Coal',
@@ -894,11 +846,6 @@ export const FACTION_PIECES: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, { item
   Athens: { item: { kind: 'Building', building: 'Library' }, name: 'Lyceum' },
   Egypt: { item: { kind: 'Building', building: 'Granary' }, name: 'Royal Granary' },
   Rome: { item: { kind: 'Building', building: 'Walls' }, name: 'Castrum' },
-};
-
-export const factionDescription = (f: Faction): string => {
-  const info = FACTION_INFO[f];
-  return `${info.name}. “${info.motto}” ${info.rule} Goal: ${info.goal}`;
 };
 
 /** What a production card says about an item: a faction piece's own short line, else the description. */
@@ -1103,12 +1050,12 @@ export function standardBuildingStatsFor(faction: Faction, kind: BuildingKind) {
   return { ...BUILDING_STATS[kind], ...standardBuildingStats[faction][kind], yields: { ...standardBuildingStats[faction][kind].yields } };
 }
 
-/** The held VP of a completed world wonder (core `scoring::check_great_work`). */
-export const GREAT_WORK_VP = 2;
-/** A built world wonder's tile card: who scores it and what its city gets ("Whoever holds this tile scores +2 VP. Its city gets +1 Production."). */
+/** The held VP of a completed world wonder (core `scoring::GREAT_WORK_VP`). */
+export const GREAT_WORK_VP = 1;
+/** A built world wonder's tile card: who scores it and what its city gets. */
 export function wonderTileText(building: BuildingKind): string {
   const gives = Object.entries(BUILDING_STATS[building].yields).filter(([, n]) => n).map(([k, n]) => `+${n} ${k[0].toUpperCase()}${k.slice(1)}`);
-  return `Whoever holds this tile scores +${GREAT_WORK_VP} VP.${gives.length ? ` Its city gets ${gives.join(', ')}.` : ''}`;
+  return `Its builder scores +${GREAT_WORK_VP} VP while holding this tile.${gives.length ? ` Its city gets ${gives.join(', ')}.` : ''}`;
 }
 /** The nine world wonders, one per era in era order (core `data::GREAT_WORKS`). */
 export const GREAT_WORKS = ['MaribDam', 'GreatLibrary', 'GrandCanal', 'VenetianArsenal', 'SuezCanal', 'HighlandParkFordPlant', 'BletchleyPark', 'KennedySpaceCenter', 'Fab18'] as const;
@@ -1125,7 +1072,7 @@ export function greatWorkRequirement(building: BuildingKind): [BuildingKind, num
     default: return null;
   }
 }
-export const greatWorkRules = (_faction?: Faction) => `Each empire can complete one world wonder, and build only one at a time. There is one wonder per era; each can be completed only once in the world. Choose an owned land tile within three tiles of the city, outside its centre. The wonder replaces that tile's yield and improvement. Its holder scores +2 VP; capturing it transfers the points without using the captor's own build. Rival builders you have met are public. When a rival completes it first, banked Production on that wonder returns as Gold at 50%. A city in resistance makes no progress. Switching builds banks Production. Capturing a city clears its queue and banks. Completion uses up the builder's one wonder permanently.`;
+export const greatWorkRules = (_faction?: Faction) => `Each empire can complete one world wonder, and build only one at a time. There is one wonder per era; each can be completed only once in the world. Choose an owned land tile within three tiles of the city, outside its centre. The wonder replaces that tile's yield and improvement. Its builder scores +${GREAT_WORK_VP} VP while holding the tile; capturing a rival's wonder denies their point without awarding VP to the captor. Rival builders you have met are public. When a rival completes it first, banked Production on that wonder returns as Gold at 50%. A city in resistance makes no progress. Switching builds banks Production. Capturing a city clears its queue and banks. Completion uses up the builder's one wonder permanently.`;
 
 // City spacing and faction range, matching core/data.rs.
 /** India may settle at distance 3; other factions require distance 4. */
@@ -1150,6 +1097,10 @@ export const CITY_UPKEEP_FREE: number = RULES.cityUpkeepFree;
 export const CITY_UPKEEP_RATE_CAP: number = RULES.cityUpkeepRateCap;
 
 const WALL_LEVEL_NUMERALS = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'];
+/** Maximum stackable `UpgradeWalls` fortifications (core `data::MAX_WALL_UPGRADES`). */
+export const MAX_WALL_UPGRADES = 5;
+/** Bonus HP percent per `UpgradeWalls` stack (core `data::WALL_UPGRADE_BONUS_PERCENT`). */
+export const WALL_UPGRADE_BONUS_PERCENT = 10;
 /** The visible Walls level, or 0 if the city has no Walls or is not in sight. */
 export function wallTierOf(c: { visible: boolean; walls: boolean; walls_level?: number }): number {
   return c.visible && c.walls ? (c.walls_level ?? 1) : 0;
@@ -1157,13 +1108,14 @@ export function wallTierOf(c: { visible: boolean; walls: boolean; walls_level?: 
 
 /** A Walls level as a Roman numeral ("III"). */
 export const wallLevelLabel = (level: number): string => WALL_LEVEL_NUMERALS[level] ?? String(level);
-/** The build list name of Upgrade Walls for a city at this Walls level (0: no Walls yet). */
-export const wallsUpgradeName = (level = 0, walls = 'Walls', repair = false): string => repair ? `Repair ${walls}` : level < 1 ? `Upgrade ${walls}` : level >= 9 ? `Upgrade ${walls} (top level)` : `Upgrade ${walls} (to ${WALL_LEVEL_NUMERALS[level + 1]})`;
+/** The build list name of Upgrade Walls for a city with `upgrades` stacks (0..MAX_WALL_UPGRADES). */
+export const wallsUpgradeName = (upgrades = 0, walls = 'Walls', repair = false): string =>
+  repair ? `Repair ${walls}` : upgrades >= MAX_WALL_UPGRADES ? `Upgrade ${walls} (max +${MAX_WALL_UPGRADES * WALL_UPGRADE_BONUS_PERCENT}%)` : `Upgrade ${walls} (+${(upgrades + 1) * WALL_UPGRADE_BONUS_PERCENT}%)`;
 /**
- * Upgrade Walls repairs instead of raising the level: the bar is damaged and the city is at its cap (level IX,
- * or its owner's era number; `era` is 1-based). Core `rules::cities::complete_item`.
+ * Upgrade Walls repairs instead of adding a stack: the bar is damaged and the city is already at
+ * `MAX_WALL_UPGRADES` (+50%). Core `rules::cities::complete_item`.
  */
-export const wallsRepairing = (city: { walls_level?: number; walls_hp?: number; walls_max_hp?: number }, era: number): boolean => {
+export const wallsRepairing = (city: { walls_level?: number; walls_upgrades?: number; walls_hp?: number; walls_max_hp?: number }, _era?: number): boolean => {
   const level = city.walls_level ?? 0;
-  return level > 0 && (city.walls_hp ?? 0) < (city.walls_max_hp ?? 0) && (level >= 9 || level >= era);
+  return level > 0 && (city.walls_hp ?? 0) < (city.walls_max_hp ?? 0) && (city.walls_upgrades ?? 0) >= MAX_WALL_UPGRADES;
 };

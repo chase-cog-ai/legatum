@@ -80,7 +80,7 @@ const fn t(
     }
 }
 
-/// Every technology in `TechId` order (`TECHS[tech as usize]`). Five per era today; the Future
+/// Every technology in `TechId` order (`TECHS[tech as usize]`). Five or six per era; the Future
 /// rows at the bottom are the living part (see the module note on updating them).
 #[rustfmt::skip]
 pub static TECHS: [TechDef; TechId::ALL.len()] = {
@@ -90,18 +90,21 @@ pub static TECHS: [TechDef; TechId::ALL.len()] = {
         t(Irrigation, "Irrigation", 0, 24, &[]),
         t(BronzeWorking, "Bronze Working", 0, 26, &[]),
         t(Masonry, "Masonry", 0, 30, &[]),
+        t(Sailing, "Sailing", 0, 30, &[]),
         t(Currency, "Currency", 0, 32, &[]),
         t(Writing, "Writing", 0, 38, &[]),
         // Classical
         t(Mathematics, "Mathematics", 1, 48, &[Writing, Irrigation]),
         t(Engineering, "Engineering", 1, 48, &[Masonry, Mathematics]),
         t(IronWorking, "Iron Working", 1, 56, &[BronzeWorking]),
+        t(Horsemanship, "Horsemanship", 1, 58, &[BronzeWorking]),
         t(CodeOfLaws, "Code of Laws", 1, 62, &[Writing, Currency]),
         t(Philosophy, "Philosophy", 1, 68, &[Writing]),
         // Medieval
         t(Feudalism, "Feudalism", 2, 120, &[CodeOfLaws, Mathematics]),
         t(Machinery, "Machinery", 2, 126, &[Engineering, IronWorking]),
-        t(Chivalry, "Chivalry", 2, 132, &[IronWorking, Feudalism]),
+        t(Guilds, "Guilds", 2, 130, &[Currency, Feudalism]),
+        t(Chivalry, "Chivalry", 2, 132, &[Horsemanship, Feudalism]),
         t(Education, "Education", 2, 136, &[Philosophy, Mathematics]),
         t(CropRotation, "Crop Rotation", 2, 140, &[Irrigation, Feudalism]),
         // Renaissance
@@ -115,36 +118,77 @@ pub static TECHS: [TechDef; TechId::ALL.len()] = {
         t(MilitaryScience, "Military Science", 4, 352, &[Gunpowder, Chivalry]),
         t(Cannonry, "Ballistics", 4, 356, &[Gunpowder, Mathematics, MilitaryEngineering]),
         t(Industrialization, "Industrialization", 4, 368, &[Machinery, Metallurgy, Banking]),
-        t(Railways, "Railways", 4, 376, &[Industrialization, MilitaryEngineering]),
-        // Machine Age (user, 2026-11-14): the five technologies moved down from Modern, at their
-        // costs before rules 31 (the +30% came back off when this era took over its job).
-        t(ReplaceableParts, "Replaceable Parts", 5, 388, &[Industrialization, Rifling]),
-        t(Combustion, "Combustion", 5, 394, &[Steel, Industrialization]),
-        t(Steel, "Steel", 5, 402, &[Metallurgy, Industrialization]),
-        t(Flight, "Flight", 5, 414, &[Combustion, Engineering]),
-        t(Electricity, "Electricity", 5, 422, &[Industrialization, Education]),
-        // World War (the era first called Modern): each cost is the geometric midpoint of the
-        // Machine Age and Modern technology in the same slot (sqrt(388 * 654) = 504, ...).
-        t(MassMobilisation, "Mass Mobilisation", 6, 504, &[ReplaceableParts, MilitaryScience]),
-        t(Rocketry, "Rocketry", 6, 514, &[Combustion, Cannonry]),
-        t(ArmouredWarfare, "Armoured Warfare", 6, 525, &[Combustion, Steel]),
-        t(AirPower, "Air Power", 6, 539, &[Flight]),
-        t(Electronics, "Electronics", 6, 551, &[Electricity]),
-        // Modern (user, 2026-11-14, 1950 to 2010): the costs the Future had before it, 650 to 720.
-        t(MechanisedWarfare, "Mechanised Warfare", 7, 654, &[ArmouredWarfare, MassMobilisation]),
-        t(CompositeArmour, "Composite Armour", 7, 670, &[Steel, ArmouredWarfare]),
-        t(GuidedMissiles, "Guided Missiles", 7, 686, &[Rocketry, Electronics]),
-        t(JetEngines, "Jet Engines", 7, 702, &[Flight, Rocketry]),
-        t(GreenRevolution, "Green Revolution", 7, 720, &[CropRotation, Combustion, Education]),
-        // Future: the living era. Update here (see the module note). One step up the same cost
-        // curve (about +30% per era) from where it stood before the Modern era was added.
-        t(AutonomousSystems, "Autonomous Systems", 8, 840, &[MechanisedWarfare, Robotics]),
-        t(Robotics, "Robotics", 8, 862, &[Electronics, GuidedMissiles]),
-        t(FusionPower, "Fusion Power", 8, 884, &[Electricity, Electronics]),
-        t(StealthTechnology, "Stealth Technology", 8, 906, &[JetEngines, CompositeArmour, Electronics]),
-        t(RecursiveAi, "Recursive AI", 8, 930, &[Robotics, Electronics]),
+        t(SteamPower, "Steam Power", 4, 372, &[Industrialization]),
+        t(Railways, "Railways", 4, 376, &[SteamPower, MilitaryEngineering]),
+        // Machine Age (6 techs; ~1.40x per-tech step from Industrial, rules 116, #1061).
+        t(ReplaceableParts, "Replaceable Parts", 5, 480, &[Industrialization, Rifling]),
+        t(Combustion, "Combustion", 5, 490, &[Steel, Industrialization]),
+        t(Steel, "Steel", 5, 500, &[Metallurgy, Industrialization]),
+        t(AssemblyLine, "Assembly Line", 5, 510, &[ReplaceableParts]),
+        t(Flight, "Flight", 5, 520, &[Combustion, Engineering]),
+        t(Electricity, "Electricity", 5, 530, &[Industrialization, Education]),
+        // World War (5 techs; ~1.42x per-tech step from Machine Age, rules 116, #1061).
+        t(MassMobilisation, "Mass Mobilisation", 6, 680, &[ReplaceableParts, MilitaryScience]),
+        t(Rocketry, "Heavy Ordnance", 6, 700, &[Combustion, Cannonry]),
+        t(ArmouredWarfare, "Armoured Warfare", 6, 720, &[Combustion, Steel]),
+        t(AirPower, "Air Power", 6, 740, &[Flight]),
+        t(Electronics, "Electronics", 6, 760, &[Electricity]),
+        // Modern (5 techs, 1950 to 2010; ~1.40x per-tech step from World War, rules 116, #1061).
+        t(MechanisedWarfare, "Mechanised Warfare", 7, 960, &[ArmouredWarfare, MassMobilisation]),
+        t(CompositeArmour, "Composite Armour", 7, 985, &[Steel, ArmouredWarfare]),
+        t(GuidedMissiles, "Guided Missiles", 7, 1010, &[Rocketry, Electronics]),
+        t(JetEngines, "Jet Engines", 7, 1035, &[Flight, AirPower]),
+        t(GreenRevolution, "Green Revolution", 7, 1060, &[CropRotation, Combustion, Education]),
+        // Future: the living era. Update here (see the module note). (~1.42x per-tech step from
+        // Modern, rules 116, #1061).
+        t(AutonomousSystems, "Autonomous Systems", 8, 1350, &[MechanisedWarfare, Robotics]),
+        t(Robotics, "Robotics", 8, 1390, &[Electronics, GuidedMissiles]),
+        t(FusionPower, "Fusion Power", 8, 1430, &[Electricity, Electronics]),
+        t(StealthTechnology, "Stealth Technology", 8, 1470, &[JetEngines, CompositeArmour, Electronics]),
+        t(RecursiveAi, "Recursive AI", 8, 1510, &[Robotics, Electronics]),
     ]
 };
+
+/// Rules 104 split four crowded technologies: each new one took unlocks from the older one beside
+/// Technologies split out of an earlier parent technology whose unlocks they inherited:
+/// `(introduced_in_rules, old, new)` (rules 104 four-way card splits, plus rules 111
+/// `Currency -> Sailing` Coast embarkation). Used only by tooling reads of recorded historical
+/// positions (`grant_split_techs_for_version` / `grant_split_techs`).
+pub const SPLIT_TECHS: [(u32, TechId, TechId); 5] = [
+    (104, TechId::IronWorking, TechId::Horsemanship),
+    (104, TechId::Machinery, TechId::Guilds),
+    (104, TechId::Railways, TechId::SteamPower),
+    (104, TechId::ReplaceableParts, TechId::AssemblyLine),
+    (111, TechId::Currency, TechId::Sailing),
+];
+
+/// For a position recorded before a split's introducing rules version: an empire that knew the
+/// old technology also knows the new one, so it keeps every unlock and bonus it had without
+/// contaminating newer positions that chose not to research an earlier split. Never used on a
+/// live game. When `save_version` is `None` (bare unversioned audit states), all splits apply.
+pub fn grant_split_techs_for_version(state: &mut GameState, save_version: Option<u64>) {
+    for player in &mut state.players {
+        let mut granted = false;
+        for (introduced_in, old, new) in SPLIT_TECHS {
+            if save_version.is_none_or(|n| n < u64::from(introduced_in))
+                && player.techs.contains(&old)
+                && player.techs.insert(new)
+            {
+                granted = true;
+            }
+        }
+        if granted {
+            let known = player.techs.clone();
+            player.research_queue.retain(|tech| !known.contains(tech));
+        }
+    }
+}
+
+/// For a position recorded before rules 104 (or with no version tag): applies every historical
+/// technology split. Never used on a live game.
+pub fn grant_split_techs(state: &mut GameState) {
+    grant_split_techs_for_version(state, None);
+}
 
 pub fn tech_def(tech: TechId) -> &'static TechDef {
     let def = &TECHS[tech as usize];

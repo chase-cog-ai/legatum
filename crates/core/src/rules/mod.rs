@@ -68,8 +68,33 @@ pub(crate) fn project_unit_orders_before_cities(
     orders: &[Order],
 ) -> PreCityUnitProjection {
     let mut errors = Vec::new();
+    let mut promoted = BTreeSet::new();
+    let mut promoted_state: Option<GameState> = None;
+    // Veteran promotions are free actions that resolve first in `apply_unit_orders`; validate
+    // and project them before other unit orders so e.g. `SleepUnit { until_healed: true }` sees
+    // the post-promotion HP and perks.
+    for (index, order) in orders.iter().enumerate() {
+        let Order::PromoteUnit { unit, perk } = order else {
+            continue;
+        };
+        if let Err(message) = promotion::check_promote(state, player, *unit, *perk) {
+            errors.push(OrderError { index, message });
+        } else if !promoted.insert(*unit) {
+            errors.push(OrderError {
+                index,
+                message: format!("Unit {} already has a promotion order this turn", unit.0),
+            });
+        } else {
+            let proj = promoted_state.get_or_insert_with(|| state.clone());
+            if let Some(u) = proj.units.get_mut(unit) {
+                u.promotions.push(*perk);
+                u.hp = (u.hp + promotion::PROMOTION_HEAL_HP).min(data::UNIT_HP);
+            }
+        }
+    }
+    let unit_state = promoted_state.as_ref().unwrap_or(state);
     let mut acted = BTreeSet::new();
-    let start_gold = state.player(player).gold;
+    let start_gold = unit_state.player(player).gold;
     let mut vision = None;
     let mut view = None;
     let diplomacy_errors = crate::diplomacy::validate_orders(state, player, orders);
@@ -97,7 +122,7 @@ pub(crate) fn project_unit_orders_before_cities(
             })
             .collect();
         if !surprise.is_empty() {
-            let mut projected = state.clone();
+            let mut projected = unit_state.clone();
             if let Some(d) = &mut projected.diplomacy {
                 for relation in &mut d.relations {
                     if (relation.a == team && surprise.contains(&relation.b))
@@ -116,9 +141,9 @@ pub(crate) fn project_unit_orders_before_cities(
         }
         let result = units::validate_unit_order(
             if matches!(order, Order::RangedAttack { .. } | Order::Pillage { .. }) {
-                ranged_state.as_ref().unwrap_or(state)
+                ranged_state.as_ref().unwrap_or(unit_state)
             } else {
-                state
+                unit_state
             },
             player,
             order,
@@ -405,7 +430,11 @@ pub fn resolve_turn(
     visibility::remember_threats(&mut s);
     let resource_sources = crate::resources::source_counts(&s);
     // 0. Surprise wars at plain Peace begin now, before ranged fire and movement (G20).
+    let resource_deals_before = s.diplomacy.as_ref().map_or(0, |d| d.resource_deals.len());
     let surprise = crate::diplomacy::declare_surprise_wars(&mut s, &orders, &mut events);
+    if s.diplomacy.as_ref().map_or(0, |d| d.resource_deals.len()) != resource_deals_before {
+        crate::resources::update_supply(&mut s, &mut events);
+    }
     // 1. Orders (barbarians choose their moves from the same start-of-turn state).
     let barbarian = barbarians::plan_turn(&mut s, &mut events);
     let mut plan = unit_phases_before_cities(&mut s, &orders, &mut events);
@@ -421,7 +450,7 @@ pub fn resolve_turn(
             !surprise.contains(&crate::diplomacy::pair(team, other))
         });
     }
-    // Same-turn bids on one tile are tried in a seeded order, not by empire id.
+    // Same-turn bids on one tile are tried in their line of succession, not by empire id.
     let first_bought_unit = s.next_unit_id;
     let mut evacuated: BTreeSet<(PlayerId, UnitId)> = BTreeSet::new();
     match cities::defer_contested_tile_buys(&s, &orders) {
@@ -446,14 +475,8 @@ pub fn resolve_turn(
                     &mut events,
                 );
             }
-            for (p, order) in deferred {
-                cities::apply_city_orders_with_evacuations(
-                    &mut s,
-                    p,
-                    std::slice::from_ref(&order),
-                    &mut evacuated,
-                    &mut events,
-                );
+            for lost in deferred {
+                cities::settle_deferred_tile_buy(&mut s, lost, &mut evacuated, &mut events);
             }
         }
     }
@@ -534,10 +557,25 @@ pub fn resolve_turn(
     units::wake_threatened_sleepers(&mut s, &mut sleeping_threats, &mut events);
     // 11. Scoring, then the next turn.
     scoring::update_with_capture_snapshot(&mut s, &mut events, &capture_vp);
+    let had_resource_deals = s
+        .diplomacy
+        .as_ref()
+        .is_some_and(|d| !d.resource_deals.is_empty());
     crate::diplomacy::resolve_boundary(state, &mut s, &orders, &mut events);
+    if had_resource_deals
+        || s.diplomacy
+            .as_ref()
+            .is_some_and(|d| !d.resource_deals.is_empty())
+    {
+        crate::resources::update_supply(&mut s, &mut events);
+    }
     // City purchases settle after diplomacy, so a War declared this turn prevents the sale
     // (refunding the Gold reserved in step 1 in full).
     crate::buy_city::settle_orders(&mut s, reserved_city_buys, &mut events);
+    // Sync standing regular Walls after both research (era advances) and late ownership transfers
+    // (city purchases), so the newly returned planning view and the next turn's combat both see
+    // the owner's current era tier immediately.
+    cities::scale_walls_to_era(&mut s);
     // An attack reveal lasts one planning turn.
     visibility::expire_attack_reveals(&mut s);
     // Newly allied sight must enter observation memory before its sources can disappear.
@@ -801,6 +839,7 @@ pub(crate) mod test_support {
                 last_purchase_turn: None,
                 buildings: Default::default(),
                 walls_level: 0,
+                walls_upgrades: 0,
                 walls_damage: 0,
                 hp: data::CITY_HP,
                 grown_tiles: Vec::new(),
@@ -1346,7 +1385,7 @@ mod tests {
                             u.pos
                         );
                     }
-                    assert!(next.map.move_cost(u.pos).is_some());
+                    assert!(next.unit_step_cost(u, u.pos).is_some());
                 }
                 hashes.push(next.hash());
                 s = next;

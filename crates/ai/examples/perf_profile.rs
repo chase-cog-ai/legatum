@@ -112,6 +112,7 @@ fn encode(order: &Order) -> Vec<i32> {
         Order::RangedAttack { unit, target } => [7, unit.0 as i32, target.q, target.r],
         Order::UpgradeUnit { unit } => [8, unit.0 as i32, 0, 0],
         Order::UpgradeSiege { unit } => [17, unit.0 as i32, 0, 0],
+        Order::PromoteUnit { unit, perk } => [20, unit.0 as i32, perk as i32, 0],
         Order::Pillage { unit } => [19, unit.0 as i32, 0, 0],
         Order::Action { .. } => panic!("numeric profiling tape does not encode empire actions"),
         Order::GiveGold { .. } => panic!("numeric profiling tape does not encode Gold gifts"),
@@ -164,6 +165,7 @@ fn decode(encoded: impl AsRef<[i32]>) -> Order {
             },
             gold: 0,
             gold_per_turn: 0,
+            resources: Vec::new(),
         },
         11 => Order::RespondToProposal {
             proposal: legatum_core::diplomacy::ProposalId(a as u32),
@@ -518,6 +520,7 @@ mod codec_tests {
                 kind,
                 gold: 0,
                 gold_per_turn: 0,
+                resources: Vec::new(),
             };
             assert_round_trip(order);
         }

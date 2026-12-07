@@ -1,8 +1,8 @@
 use super::staging::{FactionChoice, StagingState};
 use legatum_core::diplomacy::TreatyKind;
 use legatum_core::{
-    AlongsideAttack, AttackMode, BattleForecast, CityAssaultForecast, Faction, Hex, Order,
-    OrderError, PlayerId, PlayerView, TeamId, UnitId,
+    AlongsideAttack, AttackMode, BattleForecast, CityAssaultForecast, CombinedAttackInput,
+    CombinedUnitForecast, Faction, Hex, Order, OrderError, PlayerId, PlayerView, TeamId, UnitId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,8 @@ pub(crate) enum ClientMessage {
         unit: UnitId,
         target: Hex,
         mode: AttackMode,
+        #[serde(default)]
+        pending_promotions: Vec<legatum_core::PendingPromotion>,
     },
     /// The combined fight at an enemy city, with the viewer's other attacks queued on it.
     Assault {
@@ -58,6 +60,21 @@ pub(crate) enum ClientMessage {
         mode: AttackMode,
         #[serde(default)]
         alongside: Vec<AlongsideAttack>,
+        #[serde(default)]
+        pending_promotions: Vec<legatum_core::PendingPromotion>,
+    },
+    /// Wave-based combined forecast against a visible hostile field unit, keyed to `(turn, queue_revision)`.
+    CombinedForecast {
+        req_id: Value,
+        turn: u32,
+        queue_revision: u32,
+        target: Hex,
+        #[serde(default)]
+        attacks: Vec<CombinedAttackInput>,
+        #[serde(default)]
+        departing: Vec<UnitId>,
+        #[serde(default)]
+        pending_promotions: Vec<legatum_core::PendingPromotion>,
     },
     /// What Gold would make AI player `to` accept the sender's `kind` offer ("What would it
     /// take?"). Read-only; only sent when the host's `welcome` said `deal_quotes`.
@@ -75,6 +92,13 @@ pub(crate) enum ClientMessage {
     /// host's `welcome` said `map_pings`.
     MapPing {
         hex: Hex,
+    },
+    /// Eliminated-team observer switches perspective: `None` (default) for full-map omniscient
+    /// view, or `Some(player)` for that empire's fog-of-war view. Refused while any teammate
+    /// (human or AI) is still alive. Only sent when `welcome` said `observer_perspectives`.
+    ObserverPerspective {
+        #[serde(default)]
+        perspective: Option<PlayerId>,
     },
     StagingWatch {
         #[serde(default)]
@@ -146,6 +170,14 @@ pub(crate) enum ServerMessage {
         /// This host's `deal_quote` counts the offer's Gold a turn (`gold_per_turn`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         deal_quote_gpt: bool,
+        /// This host unlocks full-map observer mode and `observer_perspective` once a seat's
+        /// entire team (human and AI) is eliminated.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observer_perspectives: bool,
+        /// This host answers `combined_forecast` requests. Omitted when false so older hosts
+        /// without combined forecast keep the feature off on newer guests.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        combined_forecast: bool,
     },
     SeatToken {
         seat: usize,
@@ -154,6 +186,14 @@ pub(crate) enum ServerMessage {
     },
     View {
         view: Box<PlayerView>,
+        /// True when this seat's entire team is eliminated and observer mode is unlocked.
+        /// Omitted when false so living-team frames are unchanged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observer: bool,
+        /// The host-authorized observer perspective when `observer` is true: omitted (`None`) for
+        /// full-map omniscient view, or `Some(player)` when viewing a specific empire's fogged view.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        perspective: Option<PlayerId>,
     },
     Seats {
         seats: Vec<SeatStatus>,
@@ -180,6 +220,12 @@ pub(crate) enum ServerMessage {
     Assault {
         req_id: Value,
         assault: Option<CityAssaultForecast>,
+    },
+    CombinedForecast {
+        req_id: Value,
+        turn: u32,
+        queue_revision: u32,
+        forecast: Option<CombinedUnitForecast>,
     },
     DealQuote {
         req_id: Value,

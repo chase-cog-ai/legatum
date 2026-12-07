@@ -18,14 +18,16 @@ and score ledger (`app/src/lobby.ts::newLobby,rememberDifficulty,buildSetup`,
 `crates/core/src/view.rs::public_view`, `app/src/ui/DiplomacyPanel.tsx`, `app/src/ui/VpTrack.tsx`,
 `app/src/ui/ScoreLedger.tsx`).
 
-**AI levels (2026-11-21; Hard (experimental) added 2026-12-03):** players are offered **Easy,
-Normal, Hard and Hard (experimental)**, and all four plan only from the seat's own `PlayerView`.
-Hard stays the default. **Hard (experimental)** is saved as `PlayerSetup::experimental` on a Hard
-AI seat (omitted when false: no rules, save-shape or hash change); `make_brain` gives that seat
+**AI levels (2026-11-21; 3-layer search stack promoted to default Hard 2026-12-06, #1018):**
+players are offered **Easy, Normal and Hard**, and all three plan only from the seat's own
+`PlayerView`. Hard is the default: `make_brain` wraps every non-Training Hard seat in
 `SearchBrain` with `SearchConfig::experimental_full()` (win plan, joint army tactics and the fitted
-position value, `crates/ai/src/search/`), and the online host relays the flag like `search`. The
-public view carries it, so Diplomacy and the race label the seat "Hard (experimental)", and an
-uploaded game with such a seat is marked `mode: experimental` (`crates/wasm/src/history.rs`).
+position value, `crates/ai/src/search/`). A browser that remembers the retired `HardExperimental`
+preference opens on Hard. `PlayerSetup::experimental` stays as a retired `serde(default,
+skip_serializing_if)` compatibility field (omitted on new setups, ignored by `make_brain`):
+historical Rules 106 tapes (plain Hard or `"experimental": true`) preserve their `initial_hash` and
+replay their recorded orders bit-identically, while continuing a loaded old Hard save adopts the
+promoted Hard opponent policy for subsequent turns.
 
 **Training is a research tool, not a level a player can choose:**
 its battle study reads the true state, including units the seat cannot see, so no production build
@@ -74,7 +76,7 @@ A new lobby starts free-for-all, every seat on its own team, solo and Host Game 
 
 ## Calendar (display only, designer 2026-11-14)
 
-The UI shows a calendar year beside the turn number ("Turn 81 · 1130 AD" in the top bar, the turn report header and the Resume and Continue buttons), never in place of it. The year is a pure function of the turn number: no game state, no save shape, no RULES_VERSION bump, and no rule reads it. The anchors (turn to year, BC negative, no year 0, linear interpolation in integer maths, one year per turn after turn 300) are in `crates/core/src/calendar.json`; `crates/core/src/calendar.rs` interpolates (`calendar_year`, `calendar_label`) and the app reads the labels exported to `app/src/rules.generated.json` (`calendarLabels`, refreshed with `UPDATE_UI_RULES=1 cargo test -p legatum-ai --test ui_rules`), so there is one implementation. The target is a game ending between turn 250 and 300 (the turn limit is 300). The sim report's "Tech pace against the calendar" table sets the median year each tech is learned beside `calendar::tech_real_year` (Flight 1903, Armoured Warfare 1916) as a pacing gauge for the designers.
+The UI shows a calendar year beside the turn number (in the top bar as "1130 AD · Turn 81", the year larger and the turn smaller; also in the turn report header and the Resume and Continue buttons), never in place of it. The year is a pure function of the turn number: no game state, no save shape, no RULES_VERSION bump, and no rule reads it. The anchors (turn to year, BC negative, no year 0, linear interpolation in integer maths, one year per turn after turn 300) are in `crates/core/src/calendar.json`; `crates/core/src/calendar.rs` interpolates (`calendar_year`, `calendar_label`) and the app reads the labels exported to `app/src/rules.generated.json` (`calendarLabels`, refreshed with `UPDATE_UI_RULES=1 cargo test -p legatum-ai --test ui_rules`), so there is one implementation. The target is a game ending between turn 250 and 300 (the turn limit is 300). The sim report's "Tech pace against the calendar" table sets the median year each tech is learned beside `calendar::tech_real_year` (Flight 1903, Armoured Warfare 1916) as a pacing gauge for the designers.
 
 ## 2. Game start
 

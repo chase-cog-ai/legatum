@@ -50,6 +50,10 @@ pub struct TileView {
     /// current (roads are laid for everyone to see, and never removed). 0 = none.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub road: u8,
+    /// River edges along this tile's hex borders (`Tile::river`): public terrain feature, known
+    /// on every explored tile. 0 = none.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub river: u8,
     /// Own non-city-centre tile occupied by an enemy military unit or barbarian camp: yields and
     /// strategic supply from this tile are 0 while occupied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -76,6 +80,14 @@ impl TileView {
             .and_then(Terrain::move_cost)
             .map(|c| if self.road != 0 { 1 } else { c })
     }
+
+    pub fn has_river(&self) -> bool {
+        self.river != 0
+    }
+
+    pub fn has_river_edge(&self, dir: usize) -> bool {
+        (self.river & (1 << (dir % 6))) != 0
+    }
 }
 
 /// A built tile improvement as the viewer sees it.
@@ -85,7 +97,7 @@ pub struct TileImprovement {
     /// The upgraded form (Deep Mine...): known only for the viewer's own tiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upgraded: bool,
-    /// Railways +1 Production bonus on Mines / Quartz Mines: known only for the viewer's own tiles.
+    /// Steam Power's +1 Production bonus on Mines / Quartz Mines (the field keeps its first name): known only for the viewer's own tiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub railways: bool,
     /// Pillaged: yields no resource bonus and no improved-deposit supply bonus until repaired.
@@ -163,6 +175,7 @@ impl SharedTileViews {
             for (tile, known) in map.tiles.iter_mut().zip(self.0.iter()) {
                 tile.terrain = known.terrain.unwrap_or(Terrain::Grassland);
                 tile.road = known.road;
+                tile.river = known.river;
                 map.roaded |= known.road != 0;
             }
             map
@@ -287,6 +300,7 @@ fn shared_tiles_clone_copies_only_on_write_and_keeps_json_array() {
         resource: None,
         improvement: None,
         road: 0,
+        river: 0,
         blocked: false,
     };
     let original: SharedTileViews = vec![tile.clone()].into();
@@ -361,6 +375,13 @@ pub struct UnitView {
     /// Own military units only: cumulative XP for the next level; None at the maximum level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xp_next: Option<u32>,
+    /// Chosen veteran specializations (public, like `level`, so every combat forecast includes them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub promotions: Vec<VeteranPerk>,
+    /// Own ground combat units only: when an unpicked veteran promotion tier is ready, the two
+    /// binary A/B choices available via `Order::PromoteUnit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion_choices: Option<[VeteranPerk; 2]>,
     /// Own units only: the civ this unit is locked in its city against, until Peace with it
     /// (`rules::occupation::lock`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,6 +625,15 @@ pub struct CityDetail {
     /// under attack (`rules::cities::walls_work_blocked`). Its Production waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub walls_blocked: bool,
+    /// Turns until passive Walls repair begins (`0` when quiet and repairing at the end of this
+    /// turn, unless `walls_repair_blocked`). Set for damaged standing Walls and damaged or
+    /// breached Walls of Constantinople; None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walls_repair_in: Option<u32>,
+    /// An at-war military unit stands next to a city with damaged standing regular Walls, pausing
+    /// passive Walls repair until it leaves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub walls_repair_blocked: bool,
     /// The city took battle damage on the turn that just resolved (`City.last_attacked_turn`).
     /// Owner-only like the rest of the detail; the app's siege alerts read it on a loaded game,
     /// where no turn report exists.
@@ -792,8 +822,11 @@ pub struct CityView {
     /// Last observed completed Walls level (0 when unwalled).
     #[serde(default)]
     pub walls_level: u8,
-    /// Last observed Walls bar and its full size at this level (`combat::walls_hp`,
-    /// `combat::walls_max_hp`): hits land on it before the city's HP and it never heals.
+    /// Last observed stackable `UpgradeWalls` count (each +10% Walls HP).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub walls_upgrades: u8,
+    /// Last observed Walls bar and its full size at this level (`combat::walls_hp_upgraded`,
+    /// `combat::walls_max_hp_upgraded`): hits land on it before the city's HP.
     #[serde(default)]
     pub walls_hp: i32,
     #[serde(default)]
@@ -881,12 +914,18 @@ impl CityView {
             walls: city.walls,
             walls_breached: false,
             walls_level: city.walls_level,
-            walls_hp: combat::walls_hp_with(
+            walls_upgrades: city.walls_upgrades,
+            walls_hp: combat::walls_hp_upgraded(
                 city.walls_level,
+                city.walls_upgrades,
                 city.walls_damage,
                 city.constantinople_walls,
             ),
-            walls_max_hp: combat::walls_max_hp_with(city.walls_level, city.constantinople_walls),
+            walls_max_hp: combat::walls_max_hp_upgraded(
+                city.walls_level,
+                city.walls_upgrades,
+                city.constantinople_walls,
+            ),
             citadel: city.citadel,
             star_fort: city.star_fort,
             has_workshop: city.has_workshop,
@@ -944,9 +983,6 @@ pub struct PlayerPublic {
     /// Hard + Search uses rollouts; only meaningful for a Hard AI.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub search: bool,
-    /// Hard (experimental): the opt-in search AI (`PlayerSetup::experimental`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub experimental: bool,
     pub alive: bool,
     pub vp: u32,
     /// Every VP this empire scores, by typed source (`VpSource`).
@@ -1386,6 +1422,10 @@ pub struct PlayerView {
     /// play, so it is set only once the game is finished (and only in the `Full` view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::GameHistory>,
+    /// Full map terrain for the post-game map replay, in row-major tile order. Present only once
+    /// the game is finished and the view is `Full` (zero fog-of-war leakage during live play).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replay_terrain: Vec<Terrain>,
 }
 
 /// A barbarian camp as the viewer knows it: seen now, or remembered where last seen.
@@ -1545,11 +1585,56 @@ impl PlayerView {
                 .any(|r| r.between(a, b) && crate::diplomacy::shares_sight(r))
     }
 
+    /// Whether `owner` can embark onto Coast in this viewer-scoped view. Techs of other empires
+    /// are hidden, so only `self.me` checks `self.techs` (zero fog/info leakage).
+    #[inline]
+    pub fn can_embark_coast(&self, owner: PlayerId) -> bool {
+        owner == self.me && self.research.known.contains(&crate::data::EMBARK_TECH)
+    }
+
+    /// Movement cost for `owner` entering explored tile `index` (Coast costs 1 when embarked).
+    #[inline]
+    pub fn tile_move_cost_at_for(&self, owner: PlayerId, index: usize) -> Option<i32> {
+        let t = &self.tiles[index];
+        if t.terrain == Some(Terrain::Coast) && self.can_embark_coast(owner) {
+            return Some(1);
+        }
+        t.move_cost()
+    }
+
+    /// Movement cost for `owner` entering explored tile `h` (Coast costs 1 when embarked).
+    #[inline]
+    pub fn tile_move_cost_for(&self, owner: PlayerId, h: Hex) -> Option<i32> {
+        self.index(h)
+            .and_then(|i| self.tile_move_cost_at_for(owner, i))
+    }
+
     /// `path::exit_distances` over this view's map with every known city a wall (a unit stranded
     /// in closed land never routes out through a foreign city: it could not stop there).
     pub fn exit_distances(&self, map: &crate::state::Map, open: impl Fn(Hex) -> bool) -> Vec<i32> {
+        self.exit_distances_for(map, self.me, open)
+    }
+
+    /// `exit_distances` for `owner`, allowing Coast exit tiles when `owner` can embark.
+    pub fn exit_distances_for(
+        &self,
+        map: &crate::state::Map,
+        owner: PlayerId,
+        open: impl Fn(Hex) -> bool,
+    ) -> Vec<i32> {
+        let can_embark = self.can_embark_coast(owner);
         let cities: std::collections::BTreeSet<Hex> = self.cities.iter().map(|c| c.pos).collect();
-        crate::path::exit_distances_around(map, open, |h| cities.contains(&h))
+        crate::path::exit_distances_with_passable(
+            map,
+            |h| {
+                map.index(h).is_some_and(|i| {
+                    (can_embark && map.tiles[i].terrain == Terrain::Coast)
+                        || map.move_cost_at(i).is_some()
+                })
+            },
+            open,
+            |h| cities.contains(&h),
+        )
     }
 
     /// Only known owners constrain this route; unknown terrain is potentially passable.
@@ -1568,10 +1653,12 @@ impl PlayerView {
     pub fn movement_path_with(&self, entry: &EntryTable, from: Hex, to: Hex) -> Option<Vec<Hex>> {
         let map = self.tiles.terrain_map(self.width, self.height);
         let tiles = self.tiles.as_slice();
+        let can_embark = self.can_embark_coast(entry.player);
         let open_idx = |i: usize| entry.can_enter(self, tiles[i].owner);
         let from_idx = self.index(from)?;
-        let exits = (!open_idx(from_idx))
-            .then(|| self.exit_distances(map, |h| self.index(h).is_some_and(open_idx)));
+        let exits = (!open_idx(from_idx)).then(|| {
+            self.exit_distances_for(map, entry.player, |h| self.index(h).is_some_and(open_idx))
+        });
         let exits_ref = exits.as_deref();
         crate::path::find_path_by_index(map, from, to, |ai, bi| {
             let border_ok =
@@ -1579,7 +1666,88 @@ impl PlayerView {
             if !border_ok {
                 return None;
             }
-            map.move_cost_at(bi)
+            if can_embark && map.tiles[bi].terrain == Terrain::Coast {
+                return Some(1);
+            }
+            if map.tiles[ai].terrain == Terrain::Coast {
+                let _ = map.move_cost_at(bi)?;
+                return Some(1);
+            }
+            map.step_cost_at(ai, bi)
+        })
+    }
+
+    /// True if a single adjacent step `from -> to` is permitted by border/egress rules for
+    /// `(owner, kind)`. Unlike checking `movement_path(from, to) == Some([to])`, this does not
+    /// falsely reject a direct step when an unbridged river makes a 2-step detour cheaper.
+    pub fn can_step_borders(&self, owner: PlayerId, kind: UnitKind, from: Hex, to: Hex) -> bool {
+        if from.distance(to) != 1 {
+            return false;
+        }
+        let (Some(ai), Some(bi)) = (self.index(from), self.index(to)) else {
+            return false;
+        };
+        let entry = self.entry_table(owner, kind);
+        let tiles = self.tiles.as_slice();
+        let open_idx = |i: usize| entry.can_enter(self, tiles[i].owner);
+        if open_idx(bi) {
+            return true;
+        }
+        if open_idx(ai) {
+            return false;
+        }
+        let map = self.tiles.terrain_map(self.width, self.height);
+        let exits =
+            self.exit_distances_for(map, entry.player, |h| self.index(h).is_some_and(open_idx));
+        exits[bi] < exits[ai]
+    }
+
+    /// True if `a` and `b` are adjacent hexes separated by a known river edge.
+    pub fn has_river_between(&self, a: Hex, b: Hex) -> bool {
+        let Some(dir) = a.direction_to(b) else {
+            return false;
+        };
+        let opp = (dir + 3) % 6;
+        self.tile(a).is_some_and(|t| t.has_river_edge(dir))
+            || self.tile(b).is_some_and(|t| t.has_river_edge(opp))
+    }
+
+    /// True if `a` and `b` are separated by a known river edge without roads bridging both sides.
+    pub fn has_unbridged_river(&self, a: Hex, b: Hex) -> bool {
+        if !self.has_river_between(a, b) {
+            return false;
+        }
+        let bridged =
+            self.tile(a).is_some_and(|t| t.road != 0) && self.tile(b).is_some_and(|t| t.road != 0);
+        !bridged
+    }
+
+    /// What `u` pays to step from `from` into explored tile `to`: `tile_move_cost_for` under
+    /// its own unit rules, including unbridged river crossing cost (`+1`, waived when both sides
+    /// have roads), or `None` when impassable or unexplored. Shore transitions (Coast embarkation
+    /// and disembarkation) cost 1 move.
+    pub fn unit_step_cost_from(&self, u: &UnitView, from: Hex, to: Hex) -> Option<i32> {
+        let base = self.tile_move_cost_for(u.owner, to)?;
+        if self
+            .tile(from)
+            .is_some_and(|t| t.terrain == Some(Terrain::Coast))
+            || self
+                .tile(to)
+                .is_some_and(|t| t.terrain == Some(Terrain::Coast))
+        {
+            return Some(1);
+        }
+        let river = i32::from(self.has_unbridged_river(from, to));
+        let is_chariot = !u.owner.is_barbarian()
+            && crate::data::is_chariot_archer_rules(
+                self.rule_experiments.faction_rules_off,
+                self.made_by(u),
+                u.kind,
+            );
+        Some(if is_chariot {
+            crate::data::chariot_step_cost(base, u.max_moves) + river
+        } else {
+            base + river
         })
     }
 
@@ -1716,7 +1884,7 @@ fn improvement_view(
         && crate::improvements::upgraded(kind, |tech| state.player(me).techs.contains(&tech));
     let railways = has_resource
         && matches!(kind, ImprovementKind::Mine | ImprovementKind::QuartzMine)
-        && state.player(me).techs.contains(&TechId::Railways);
+        && state.player(me).techs.contains(&TechId::SteamPower);
     Some(TileImprovement {
         kind,
         upgraded,
@@ -1805,7 +1973,6 @@ pub fn public_view(state: &GameState) -> PublicView {
             is_human: p.is_human,
             difficulty: state.setup.players[p.id.0 as usize].difficulty,
             search: state.setup.players[p.id.0 as usize].search,
-            experimental: state.setup.players[p.id.0 as usize].experimental,
             alive: p.alive,
             vp: scoring::vp_total(state, p.id),
             vp_sources: scoring::vp(state, p.id),
@@ -2023,7 +2190,6 @@ pub(crate) fn order_check_view(state: &GameState, me: PlayerId) -> PlayerView {
                 is_human: p.is_human,
                 difficulty: state.setup.players[p.id.0 as usize].difficulty,
                 search: state.setup.players[p.id.0 as usize].search,
-                experimental: state.setup.players[p.id.0 as usize].experimental,
                 alive: p.alive,
                 vp: 0,
                 vp_sources: Vec::new(),
@@ -2202,6 +2368,7 @@ pub fn player_view_cached(
                     },
                 ),
                 road: if explored { t.road } else { 0 },
+                river: if explored { t.river } else { 0 },
                 blocked: t.owner == Some(me) && blocked_hexes.contains(&hex),
             }
         })
@@ -2374,7 +2541,11 @@ pub fn player_view_cached(
             players: public.players.clone(),
             economy: Default::default(),
             supply: Vec::new(),
-            research: Default::default(),
+            research: ResearchView {
+                known: player.techs.iter().copied().collect(),
+                ..Default::default()
+            }
+            .into(),
             army_breakdown: Vec::new(),
             eras: Default::default(),
             objective_progress: Vec::new(),
@@ -2399,6 +2570,7 @@ pub fn player_view_cached(
             finished: state.finished,
             continued_after_victory: state.continued_after_victory,
             history: None,
+            replay_terrain: Vec::new(),
         };
     };
 
@@ -2592,13 +2764,25 @@ pub fn player_view_cached(
         finished: state.finished,
         continued_after_victory: state.continued_after_victory,
         history: (state.finished && full).then(|| state.history.clone()),
+        replay_terrain: if state.finished && full {
+            state.map.tiles.iter().map(|t| t.terrain).collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
-/// Omniscient view for AI-vs-AI observer mode: every tile explored and visible, all units,
-/// camps, aircraft and cities (with each city's owner detail), and every empire marked as met.
+/// Omniscient view for AI-vs-AI observer mode (anchored on seat 0).
 pub fn observer_view(state: &GameState) -> PlayerView {
-    let mut view = player_view(state, PlayerId(0));
+    observer_view_for(state, PlayerId(0))
+}
+
+/// Omniscient view for observer mode anchored on `perspective`: every tile explored and visible,
+/// all units, camps, aircraft and cities (with each city's owner detail), and every empire marked
+/// as met. `view.me` and `view.team` stay bound to `perspective` so an eliminated non-zero seat
+/// keeps its own identity instead of looking like seat 0.
+pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView {
+    let mut view = player_view(state, perspective);
     let tiles: Vec<TileView> = state
         .map
         .tiles
@@ -2618,11 +2802,12 @@ pub fn observer_view(state: &GameState) -> PlayerView {
                 resource: t.resource,
                 improvement: improvement_view(
                     state,
-                    t.owner.unwrap_or(PlayerId(0)),
+                    t.owner.unwrap_or(perspective),
                     t,
                     Some((t.improved, t.terrain_improvement, t.pillaged)),
                 ),
                 road: t.road,
+                river: t.river,
                 blocked: t.owner.is_some_and(|owner| {
                     crate::resources::tile_occupied_by_enemy(state, owner, hex)
                 }),
@@ -2818,6 +3003,18 @@ fn unit_view(
                 state.setup.rule_experiments.faction_rules_off,
                 state.player(u.owner).faction,
                 u.xp,
+            )
+        } else {
+            None
+        },
+        promotions: u.promotions.clone(),
+        promotion_choices: if own {
+            crate::rules::promotion::next_choices_for_rules(
+                state.setup.rule_experiments.faction_rules_off,
+                state.player(u.owner).faction,
+                u.kind,
+                u.xp,
+                &u.promotions,
             )
         } else {
             None
@@ -3163,7 +3360,7 @@ fn city_detail(
                 != (ProductionItem::Building {
                     building: BuildingKind::UpgradeWalls,
                 })
-                || ((c.wall_tier() < data::MAX_WALL_TIER || c.walls_damage > 0)
+                || ((c.walls_upgrades < data::MAX_WALL_UPGRADES || c.walls_damage > 0)
                     && (c.wall_tier() > 0
                         || data::item_requires_for_rules(
                             state.setup.rule_experiments,
@@ -3287,6 +3484,23 @@ fn city_detail(
             && crate::rules::cities::heal_blocked_by_adjacent_enemy(state, c),
         attacked_last_turn: c.last_attacked_turn.is_some_and(|t| t + 1 == state.turn),
         walls_blocked: crate::rules::cities::walls_work_blocked(state, c),
+        walls_repair_in: if c.has_constantinople_walls() {
+            (c.wall_tier() == 0 || c.walls_damage > 0).then(|| {
+                c.last_attacked_turn.map_or(0, |t| {
+                    (t + crate::combat::CONSTANTINOPLE_WALLS_QUIET_TURNS).saturating_sub(state.turn)
+                })
+            })
+        } else {
+            (c.wall_tier() > 0 && c.walls_damage > 0).then(|| {
+                c.last_attacked_turn.map_or(0, |t| {
+                    (t + crate::combat::WALLS_QUIET_TURNS).saturating_sub(state.turn)
+                })
+            })
+        },
+        walls_repair_blocked: !c.has_constantinople_walls()
+            && c.wall_tier() > 0
+            && c.walls_damage > 0
+            && crate::rules::cities::heal_blocked_by_adjacent_enemy(state, c),
         population_unlocks,
         yields,
     }
@@ -3353,6 +3567,7 @@ pub(crate) mod tests {
                 last_purchase_turn: None,
                 buildings: BTreeSet::new(),
                 walls_level: 0,
+                walls_upgrades: 0,
                 walls_damage: 0,
                 hp: CITY_HP,
                 grown_tiles: Vec::new(),
@@ -4003,7 +4218,7 @@ pub(crate) mod tests {
         assert!(detail.unavailable.iter().all(|entry| entry.item != upgrade));
         assert!(detail.options.iter().any(|entry| entry.item == upgrade));
 
-        s.cities.get_mut(&id).unwrap().walls_level = data::MAX_WALL_TIER;
+        s.cities.get_mut(&id).unwrap().walls_upgrades = data::MAX_WALL_UPGRADES;
         let view = player_view(&s, P0);
         let detail = city(&view, id).unwrap().detail.as_ref().unwrap();
         assert!(detail.unavailable.iter().all(|entry| entry.item != upgrade));
@@ -4433,6 +4648,7 @@ pub(crate) mod tests {
                 TechId::Irrigation,
                 TechId::BronzeWorking,
                 TechId::Masonry,
+                TechId::Sailing,
                 TechId::Currency,
                 TechId::Writing
             ]
@@ -4442,7 +4658,7 @@ pub(crate) mod tests {
         assert_eq!(r.available[1].turns, Some((bronze - 5 + 2) / 3));
         assert!(r.available.iter().all(|t| t.researchable && t.era == 0));
         assert_eq!((r.era, r.era_name.as_str()), (0, "Ancient"));
-        assert_eq!((r.era_total, r.era_known), (5, 0));
+        assert_eq!((r.era_total, r.era_known), (6, 0));
         let locked = r
             .catalog
             .iter()
@@ -4468,7 +4684,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(writing.researchable, "no prerequisites inside an era");
         assert_eq!(v.research.known, vec![TechId::BronzeWorking]);
-        assert_eq!((v.research.era_total, v.research.era_known), (5, 1));
+        assert_eq!((v.research.era_total, v.research.era_known), (6, 1));
     }
 
     #[test]
@@ -4653,7 +4869,7 @@ pub(crate) mod tests {
         techs.insert(TechId::CropRotation);
         techs.insert(TechId::BronzeWorking);
         techs.insert(TechId::IronWorking);
-        techs.insert(TechId::Railways);
+        techs.insert(TechId::SteamPower);
         visibility::update_explored(&mut s);
 
         let v = player_view(&s, P0);

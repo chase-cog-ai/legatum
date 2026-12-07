@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Generate Image-to-Video (I2V) treadmill clips for Legatum unit sprites via Gemini Omni 1.2 Flash.
+
+Uses Google's Interactions API (`gemini-omni-1.2-flash`, `v1beta`) with $GEMINI_API_KEY
+against generativelanguage.googleapis.com (never prints or logs the key).
+
+Usage:
+  python3 tools/art/generate-unit-clips.py --unit spearman --keyframe path/to/still.png --out-dir /tmp/clips --dry-run
+  python3 tools/art/generate-unit-clips.py --unit spearman --keyframe path/to/still.png --out-dir /tmp/clips --cycles idle move attack
+
+Note: Gemini Omni 1.2 Flash outputs 16:9 or 9:16 at 24 fps (3-15s single-image; 3-10s first+last frame).
+This script pads any square #FF00FF keyframe horizontally with flat #FF00FF to 16:9 (1280x720) before
+submitting, and `tools/art/unit-sprite-sheet.py` crops/squares the decoded frames back cleanly.
+Raw MP4 clips stay out of git (write them to a scratch/tmp dir or upload to R2 per sources-manifest.json).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Dict, List, Optional
+
+API_HOST = "generativelanguage.googleapis.com"
+API_BASE = f"https://{API_HOST}/v1beta"
+DEFAULT_MODEL = "gemini-omni-1.2-flash"
+KEY_RGB = (255, 0, 255)
+
+TECHNICAL_TAIL_PAINTERLY = (
+    "A single continuous shot, no scene cuts. "
+    "Stays centred on the same spot and does not travel across the frame. "
+    "Locked static camera, no zoom, no pan, flat solid bright magenta (#FF00FF) background "
+    "with no glow, no light spill, and no ground shadow. "
+    "Refined hand-painted historical miniature style matching the exact colours, brushwork, "
+    "armour, weapon, and proportions of the input frame. Silent, no music, no speech, no text."
+)
+
+FACING_LOCK_SE = (
+    "Always faces diagonally toward the bottom-right corner of the frame "
+    "(oblique three-quarter front view from slightly above, keeping the exact angle of the first frame), "
+    "never turning into a flat side profile or facing the camera."
+)
+
+UNIT_PROMPTS: Dict[str, Dict[str, str]] = {
+    "spearman": {
+        "idle": (
+            "Animate this miniature standing idle in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, shield and upright spear shift a fraction, cloak hem settles gently. "
+            "Both feet stay firmly planted on the exact same spot."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the ancient bronze-armoured spearman immediately "
+            "marches in place and keeps marching steadily for the entire clip without slowing down or stopping. "
+            "Rhythmic heel-to-toe stride in place, bronze shield held steady across the body, upright wooden spear "
+            "bobbing slightly with each step, red cloak swaying naturally."
+        ),
+        "attack": (
+            "Perform one crisp forward spear thrust diagonally toward the bottom-right, bracing behind the bronze "
+            "shield, then smoothly withdraw back to the exact starting ready pose. "
+            "Snappy anticipation, fast thrust, short controlled recovery."
+        ),
+    },
+    "keshig": {
+        "idle": (
+            "Mounted horse archer waiting in place, subtle calm idle loop: the horse shifts weight gently, "
+            "ears flick, tail and mane sway slightly, rider breathes steadily with bow at the ready. Hooves stay planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the Mongol horse archer's horse immediately canters in place "
+            "at a steady rhythmic pace for the entire clip without slowing down or stopping, all four legs cycling "
+            "naturally in a smooth four-beat gait, mane and tail flowing, rider balanced smoothly with composite bow steady."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the horse and rider stay the exact same size in the frame throughout. "
+            "From the saddle, draws the composite bowstring smoothly back, looses one arrow without the camera following the arrow, "
+            "and returns cleanly to the exact starting ready pose. Horse stays steady beneath the rider."
+        ),
+    },
+    "field-cannon": {
+        "idle": (
+            "Artillery gunner and brass field cannon at the ready in place: subtle calm breathing loop, "
+            "gunner shifts weight slightly with wooden rammer held upright, hand resting on the bronze barrel, "
+            "cannon carriage and spoked wheels completely still."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the Napoleonic artilleryman walks steadily in place beside "
+            "the wheeled brass field cannon as the carriage rolls forward at a slow, steady march pace for the entire clip, "
+            "wooden spoked wheels turning slowly and smoothly, slight natural bounce of the carriage."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the gunner and cannon stay the exact same size in the frame throughout. "
+            "The brass field cannon fires one shot diagonally toward the bottom-right: brief compact white gunpowder "
+            "puff right at the muzzle (contained close to the barrel, never expanding across the frame), short sharp "
+            "backward recoil of the bronze barrel and wheeled carriage, gunner braces and steps with the recoil, "
+            "then carriage and gunner reset smoothly to the exact starting ready pose."
+        ),
+    },
+    "scout": {
+        "idle": (
+            "Animate this scout miniature standing alert in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, cloak and pack settle gently, head scans slightly while both feet stay firmly planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the agile scout immediately jogs/marches briskly in place and keeps moving steadily "
+            "for the entire clip without slowing down or stopping, rhythmic light stride in place, cloak and pack swaying naturally."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the scout stays the exact same size in the frame throughout. "
+            "Perform one quick forward slash/strike diagonally toward the bottom-right, then smoothly return to the exact starting ready pose."
+        ),
+    },
+    "settler": {
+        "idle": (
+            "Animate this settler miniature waiting calmly in place in a subtle breathing loop: "
+            "gentle weight shift, staff/pack and garments settle softly, feet stay firmly planted on the exact same spot."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the settler immediately walks steadily in place and keeps walking at a calm, rhythmic pace "
+            "for the entire clip without slowing down or stopping, natural heel-to-toe walking stride with pack and staff swaying gently."
+        ),
+    },
+    "archer": {
+        "idle": (
+            "Animate this ancient archer miniature standing ready in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, bow and quiver shift a fraction, both feet stay firmly planted on the exact same spot."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the ancient archer immediately marches steadily in place and keeps marching "
+            "for the entire clip without slowing down or stopping, rhythmic heel-to-toe stride with bow held steady."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the archer stays the exact same size in the frame throughout. "
+            "Raises the wooden bow, draws the bowstring smoothly back, looses one arrow diagonally toward the bottom-right without the camera following the arrow, "
+            "and returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "horseman": {
+        "idle": (
+            "Mounted ancient horseman waiting in place, subtle calm idle loop: the horse shifts weight gently, "
+            "ears flick, tail and mane sway slightly, rider breathes steadily with spear/weapon at the ready. Hooves stay planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the ancient horseman's horse immediately canters in place at a steady rhythmic pace "
+            "for the entire clip without slowing down or stopping, all four legs cycling naturally in a smooth four-beat gait, mane and tail flowing."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the horse and rider stay the exact same size in the frame throughout. "
+            "From the saddle, the rider leans forward and delivers one crisp spear thrust diagonally toward the bottom-right, then smoothly recovers to the exact starting ready pose."
+        ),
+    },
+    "phalangite": {
+        "idle": (
+            "Animate this armoured phalangite miniature standing in formation in a subtle calm breathing loop: "
+            "chest rises and falls slightly, long sarissa pike and round bronze shield shift a fraction, both feet stay firmly planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the armoured phalangite immediately marches steadily in place and keeps marching "
+            "for the entire clip without slowing down or stopping, disciplined heavy infantry stride with shield steady and long pike bobbing slightly."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the phalangite stays the exact same size in the frame throughout. "
+            "Braces behind the shield and delivers one crisp forward thrust with the long sarissa pike diagonally toward the bottom-right, "
+            "then smoothly withdraws to the exact starting ready pose."
+        ),
+    },
+    "composite-archer": {
+        "idle": (
+            "Animate this classical composite archer miniature standing ready in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, recurve bow and quiver shift a fraction, both feet stay firmly planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the composite archer immediately marches steadily in place and keeps marching "
+            "for the entire clip without slowing down or stopping, rhythmic stride in place with recurve bow held steady."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the composite archer stays the exact same size in the frame throughout. "
+            "Draws the recurve composite bowstring smoothly back, looses one arrow diagonally toward the bottom-right without the camera following the arrow, "
+            "and returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "cataphract": {
+        "idle": (
+            "Heavy armoured cataphract waiting in place, subtle calm idle loop: the barded warhorse shifts weight gently, "
+            "head nods slightly, armoured rider breathes steadily with long kontos lance at the ready. Hooves stay planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the heavy barded warhorse immediately trots/canters steadily in place "
+            "for the entire clip without slowing down or stopping, powerful rhythmic four-beat gait, armoured rider balanced with lance steady."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the barded warhorse and rider stay the exact same size in the frame throughout. "
+            "Rider couches and drives the long lance forward in one crisp thrust diagonally toward the bottom-right, then smoothly recovers to the exact starting ready pose."
+        ),
+    },
+    "pikeman": {
+        "idle": (
+            "Animate this medieval pikeman miniature standing ready in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, tall steel-tipped pike shifts a fraction, both feet stay firmly planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the medieval pikeman immediately marches steadily in place and keeps marching "
+            "for the entire clip without slowing down or stopping, sturdy heel-to-toe march with tall pike bobbing slightly."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the pikeman stays the exact same size in the frame throughout. "
+            "Lowers and thrusts the pike sharply forward diagonally toward the bottom-right, then smoothly withdraws back to the exact starting ready pose."
+        ),
+    },
+    "crossbowman": {
+        "idle": (
+            "Animate this medieval crossbowman miniature standing ready in place in a subtle calm breathing loop: "
+            "chest rises and falls slightly, loaded crossbow and pavise/gear shift a fraction, both feet stay firmly planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the medieval crossbowman immediately marches steadily in place and keeps marching "
+            "for the entire clip without slowing down or stopping, rhythmic heel-to-toe stride with crossbow held steady."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the crossbowman stays the exact same size in the frame throughout. "
+            "Raises and aims the crossbow diagonally toward the bottom-right, snaps the bowstring forward to loose one bolt without the camera following the bolt, "
+            "and returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "knight": {
+        "idle": (
+            "Armoured medieval knight on barded warhorse waiting in place, subtle calm idle loop: the warhorse shifts weight gently, "
+            "plume and caparison sway slightly, knight holds lance and shield steady. Hooves stay planted."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: the armoured medieval knight's barded warhorse immediately canters steadily in place "
+            "for the entire clip without slowing down or stopping, powerful four-beat gallop/canter, plume and caparison flowing naturally."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the knight and warhorse stay the exact same size in the frame throughout. "
+            "The knight lowers and thrusts the lance forward in one crisp charge strike diagonally toward the bottom-right, then smoothly recovers to the exact starting ready pose."
+        ),
+    },
+    "musketman": {
+        "idle": (
+            "Renaissance musketman standing at the ready in place: subtle calm breathing loop, "
+            "gentle shift of weight in boots, flintlock musket held steady across chest, feather/cloak barely stirring."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Renaissance musketman marching steadily in place "
+            "at a disciplined infantry pace for the entire clip, musket carried diagonally, natural alternating boot stride."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the soldier stays the exact same size in the frame throughout. "
+            "Raises the musket to shoulder, fires one sharp shot toward the right with a brief compact muzzle flash and small smoke puff close to the barrel, "
+            "absorbs light recoil, then returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "arquebusier": {
+        "idle": (
+            "Renaissance arquebusier standing at the ready in place: subtle calm breathing loop, "
+            "matchlock arquebus resting steadily on its forked rest, morion helmet and shoulders barely shifting."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Renaissance arquebusier marching steadily in place "
+            "at an even infantry pace for the entire clip, carrying arquebus and rest cleanly, alternating boot stride."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the soldier stays the exact same size in the frame throughout. "
+            "Braces the matchlock arquebus on its rest, fires one shot toward the right with a brief compact muzzle flash and tiny smoke puff right at the barrel, "
+            "takes light recoil, then resets cleanly to the exact starting ready pose."
+        ),
+    },
+    "cuirassier": {
+        "idle": (
+            "Mounted armored cuirassier on warhorse at the ready in place: subtle calm breathing loop, "
+            "horse shifts weight slightly and twitches ears and tail, armored rider holds reins and sword steady."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: armored cuirassier and warhorse trotting steadily in place "
+            "with a smooth rhythmic four-beat horse gait for the entire clip, steel cuirass glinting, rider steady in the saddle."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; horse and rider stay the exact same size in the frame throughout. "
+            "Rider leans forward from the saddle and delivers one crisp sweeping sword slash toward the right, "
+            "horse surges slightly in place, then both return cleanly to the exact starting ready pose."
+        ),
+    },
+    "rifleman": {
+        "idle": (
+            "Industrial-era rifleman standing at the ready in place: subtle calm breathing loop, "
+            "gentle shift of weight in boots, bayoneted rifle held steadily across body."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Industrial-era rifleman marching briskly in place "
+            "at a steady infantry pace for the entire clip, rifle held at port arms, crisp alternating boot stride."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the soldier stays the exact same size in the frame throughout. "
+            "Shoulders the rifle and fires one crisp shot toward the right with a brief compact muzzle flash right at the barrel, "
+            "takes light recoil, then returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "cavalry": {
+        "idle": (
+            "Industrial-era cavalryman on horse at the ready in place: subtle calm breathing loop, "
+            "horse shifts weight gently and swishes tail, rider sits steady in the saddle with sabre/carbine ready."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Industrial-era cavalryman and horse cantering steadily in place "
+            "with a smooth rhythmic gait for the entire clip, rider balanced in the saddle."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; horse and rider stay the exact same size in the frame throughout. "
+            "Rider leans forward in the saddle and executes one decisive sabre slash toward the right, "
+            "horse surges briefly in place, then both return cleanly to the exact starting ready pose."
+        ),
+    },
+    "trench-infantry": {
+        "idle": (
+            "WWI trench infantryman standing at the ready in place: subtle calm breathing loop, "
+            "steel helmet and greatcoat barely shifting, bayoneted bolt-action rifle held steady."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: WWI trench infantryman marching steadily forward in place "
+            "in a low combat stride for the entire clip, rifle held ready at hip/chest, alternating boots."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the soldier stays the exact same size in the frame throughout. "
+            "Braces and fires one sharp rifle shot toward the right with a brief compact muzzle flash right at the barrel (or short bayonet thrust), "
+            "then returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "howitzer": {
+        "idle": (
+            "WWI heavy howitzer artillery piece (and crew if present) at the ready in place: subtle calm idle loop, "
+            "carriage and spoked wheels completely still, slight breathing/ready shift if crew is present."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: WWI howitzer rolling steadily forward in place at a slow march pace "
+            "for the entire clip, heavy wheels turning smoothly with slight natural suspension bounce."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the howitzer stays the exact same size in the frame throughout. "
+            "Fires one heavy shell diagonally toward the right: brief compact muzzle flash and small smoke puff right at the barrel tip (never expanding across the frame), "
+            "crisp backward hydraulic recoil of the barrel and carriage, then resets smoothly to the exact starting ready pose."
+        ),
+    },
+    "landship": {
+        "idle": (
+            "WWI rhomboid landship tank idling in place: subtle mechanical engine vibration, "
+            "tiny faint exhaust wisp near the rear pipe, hull and armored sponsons stationary."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: WWI rhomboid landship tank clanking steadily forward in place "
+            "for the entire clip, continuous armored track treads cycling smoothly around the hull with slight heavy pitch."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the landship stays the exact same size in the frame throughout. "
+            "Sponson gun fires one crisp shot toward the right with a brief compact muzzle flash right at the barrel tip, "
+            "hull rocks back slightly from recoil, then settles smoothly back to the exact starting pose."
+        ),
+    },
+    "infantry": {
+        "idle": (
+            "Modern WWII-era infantry soldier standing at the ready in place: subtle calm breathing loop, "
+            "gentle weight shift in combat boots, rifle held ready across chest."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Modern infantry soldier advancing steadily in place "
+            "at a brisk tactical jog/march for the entire clip, rifle held ready, crisp alternating boots."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the soldier stays the exact same size in the frame throughout. "
+            "Shoulders the rifle and fires a short crisp burst toward the right with a brief compact muzzle flash right at the barrel, "
+            "absorbs light recoil, then returns cleanly to the exact starting ready pose."
+        ),
+    },
+    "artillery": {
+        "idle": (
+            "Modern towed artillery gun (and crew if present) at the ready in place: subtle calm idle loop, "
+            "gun carriage and rubber-tired wheels completely still, slight ready shift if crew is present."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: Modern artillery carriage rolling steadily forward in place "
+            "at a steady pace for the entire clip, wheels rotating smoothly with slight suspension bounce."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the artillery piece stays the exact same size in the frame throughout. "
+            "Fires one shell diagonally toward the right: brief compact muzzle flash and small smoke puff right at the muzzle brake (contained near the barrel), "
+            "sharp backward barrel recoil on the cradle, then resets smoothly to the exact starting ready pose."
+        ),
+    },
+    "tank": {
+        "idle": (
+            "WWII battle tank idling in place: subtle mechanical engine thrum, slight antenna sway, "
+            "hull and turret steady."
+        ),
+        "move": (
+            "Game sprite animation on a treadmill: WWII battle tank rolling steadily forward in place "
+            "for the entire clip, road wheels spinning and steel treads cycling smoothly with subtle suspension rock."
+        ),
+        "attack": (
+            "Strictly locked tripod camera with ZERO zoom out and ZERO camera movement; the tank stays the exact same size in the frame throughout. "
+            "Main turret cannon fires one shell toward the right: brief compact muzzle flash and small smoke puff right at the barrel tip (never filling the frame), "
+            "crisp barrel recoil and slight hull rock, then settles smoothly back to the exact starting pose."
+        ),
+    },
+}
+
+
+def redact_url(url: str) -> str:
+    """Strip query parameters, fragments, and userinfo from a URL before logging or raising errors."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    query = "<redacted>" if parts.query else ""
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, query, ""))
+
+
+def is_approved_api_url(url: str) -> bool:
+    """Return True only for HTTPS URLs targeting the approved Gemini API origin without userinfo."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname == API_HOST
+        and parts.port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def is_safe_media_url(url: str) -> bool:
+    """Return True only for HTTPS media URLs with a valid hostname and no embedded credentials."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that enforces HTTPS and prevents API-key leakage across origins."""
+
+    def __init__(self, *, require_approved_api: bool = False):
+        super().__init__()
+        self.require_approved_api = require_approved_api
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if not is_safe_media_url(resolved):
+            raise urllib.error.HTTPError(
+                redact_url(resolved), code, "Refused redirect to non-HTTPS or unsafe destination", headers, fp
+            )
+        if self.require_approved_api and not is_approved_api_url(resolved):
+            raise urllib.error.HTTPError(
+                redact_url(resolved), code, "Refused API redirect outside approved Gemini API host", headers, fp
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None and not is_approved_api_url(resolved):
+            for header_name in list(new_req.headers.keys()):
+                if header_name.lower() == "x-goog-api-key":
+                    del new_req.headers[header_name]
+            for header_name in list(new_req.unredirected_hdrs.keys()):
+                if header_name.lower() == "x-goog-api-key":
+                    del new_req.unredirected_hdrs[header_name]
+        return new_req
+
+
+def _build_opener(*, require_approved_api: bool) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_ValidatedRedirectHandler(require_approved_api=require_approved_api))
+
+
+def api_key() -> str:
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not k:
+        raise RuntimeError("GEMINI_API_KEY is not set in the environment.")
+    return k
+
+
+def api_request(method: str, url: str, body: Optional[dict] = None, timeout: int = 180) -> bytes:
+    """Send an authenticated request strictly to the approved HTTPS Gemini API origin."""
+    if not is_approved_api_url(url):
+        raise ValueError(f"Refused to send Gemini API key to unapproved destination: {redact_url(url)}")
+    headers = {"x-goog-api-key": api_key()}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = _build_opener(require_approved_api=True)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as err:
+        raise RuntimeError(f"HTTP {err.code} from {redact_url(url)}") from None
+    except urllib.error.URLError:
+        raise RuntimeError(f"Transport error contacting {redact_url(url)}") from None
+
+
+def download_media(url: str, timeout: int = 180) -> bytes:
+    """Download a returned media URI without leaking API credentials to third-party origins.
+
+    Tries a credential-free HTTPS GET first. Only if that returns HTTP 401/403 AND the URL is
+    on the approved Gemini API origin does it retry with the API key, stripping credentials on
+    any cross-origin redirect (e.g. to a signed storage URL).
+    """
+    if not is_safe_media_url(url):
+        raise ValueError(f"Refused to download media from non-HTTPS or unsafe destination: {redact_url(url)}")
+
+    anon_opener = _build_opener(require_approved_api=False)
+    anon_req = urllib.request.Request(url, method="GET")
+    try:
+        with anon_opener.open(anon_req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as err:
+        if err.code not in (401, 403) or not is_approved_api_url(url):
+            raise RuntimeError(f"HTTP {err.code} downloading media from {redact_url(url)}") from None
+    except urllib.error.URLError:
+        raise RuntimeError(f"Transport error downloading media from {redact_url(url)}") from None
+
+    auth_opener = _build_opener(require_approved_api=False)
+    auth_req = urllib.request.Request(url, headers={"x-goog-api-key": api_key()}, method="GET")
+    try:
+        with auth_opener.open(auth_req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as err:
+        raise RuntimeError(f"HTTP {err.code} downloading authenticated media from {redact_url(url)}") from None
+    except urllib.error.URLError:
+        raise RuntimeError(f"Transport error downloading authenticated media from {redact_url(url)}") from None
+
+
+def pad_keyframe_to_aspect(keyframe_path: str, aspect: str = "16:9") -> bytes:
+    """Pad a square #FF00FF keyframe to 16:9 (1280x720) or 9:16 (720x1280) with flat #FF00FF."""
+    from PIL import Image
+
+    im = Image.open(keyframe_path).convert("RGB")
+    target = (1280, 720) if aspect == "16:9" else (720, 1280)
+    tw, th = target
+    scale = min(tw / im.width, th / im.height)
+    nw = max(1, int(round(im.width * scale)))
+    nh = max(1, int(round(im.height * scale)))
+    resized = im.resize((nw, nh), Image.LANCZOS)
+    canvas = Image.new("RGB", target, KEY_RGB)
+    canvas.paste(resized, ((tw - nw) // 2, th - nh))
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def build_prompt(unit: str, cycle: str, pin_end: bool) -> str:
+    clause = UNIT_PROMPTS[unit][cycle]
+    frame_note = (
+        "Start from the first image and return seamlessly to the identical second image at the end of the clip. "
+        if pin_end
+        else "Start directly from the provided image and keep continuous motion through the end of the clip. "
+    )
+    return f"{frame_note}{clause} {FACING_LOCK_SE} {TECHNICAL_TAIL_PAINTERLY}"
+
+
+def extract_video_from_interaction(data: dict) -> Optional[dict]:
+    """Locate the generated video item inside an Interactions API response payload."""
+    # Check top-level outputs / steps / output_video shapes.
+    candidates: List[dict] = []
+    for key in ("outputs", "steps"):
+        items = data.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "video":
+                    candidates.append(item)
+                content = item.get("content")
+                if isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "video":
+                            candidates.append(part)
+                elif isinstance(content, dict) and content.get("type") == "video":
+                    candidates.append(content)
+    return candidates[-1] if candidates else None
+
+
+def generate_clip(
+    model: str,
+    unit: str,
+    cycle: str,
+    keyframe_path: str,
+    out_path: str,
+    duration_sec: int = 3,
+    resolution: str = "720p",
+    aspect_ratio: str = "16:9",
+    pin_end: bool = False,
+    seed: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict:
+    prompt = build_prompt(unit, cycle, pin_end=pin_end)
+    if dry_run:
+        return {
+            "model": model,
+            "endpoint": f"{API_BASE}/interactions",
+            "unit": unit,
+            "cycle": cycle,
+            "out_path": out_path,
+            "pin_end": pin_end,
+            "response_format": {
+                "type": "video",
+                "delivery": "uri",
+                "duration": f"{duration_sec}s",
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+            },
+            "prompt": prompt,
+        }
+
+    img_bytes = pad_keyframe_to_aspect(keyframe_path, aspect=aspect_ratio)
+    img_b64 = base64.b64encode(img_bytes).decode("ascii")
+    img_part = {"type": "image", "data": img_b64, "mime_type": "image/png"}
+    inputs: List[dict] = [img_part, img_part, {"type": "text", "text": prompt}] if pin_end else [img_part, {"type": "text", "text": prompt}]
+
+    payload: dict = {
+        "model": model,
+        "input": inputs,
+        "response_format": {
+            "type": "video",
+            "delivery": "uri",
+            "duration": f"{duration_sec}s",
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+        },
+        "background": True,
+        "store": True,
+    }
+    if seed is not None:
+        payload["generation_config"] = {"seed": seed}
+
+    created = json.loads(api_request("POST", f"{API_BASE}/interactions", payload))
+    interaction_id = created.get("id")
+    if not interaction_id:
+        raise RuntimeError(
+            f"Unexpected Interactions response missing id (status={created.get('status')!r}, keys={sorted(created.keys())})"
+        )
+    print(f"[{unit}/{cycle}] interaction {interaction_id} started (status={created.get('status')})", flush=True)
+
+    state = created
+    while state.get("status") not in ("completed", "failed", "cancelled"):
+        time.sleep(6)
+        state = json.loads(api_request("GET", f"{API_BASE}/interactions/{interaction_id}"))
+        print(f"[{unit}/{cycle}] status={state.get('status')}", flush=True)
+
+    if state.get("status") != "completed":
+        raise RuntimeError(f"Interaction {interaction_id} ended with status={state.get('status')!r}")
+
+    vid = extract_video_from_interaction(state)
+    if not vid:
+        raise RuntimeError(
+            f"No video output found in interaction {interaction_id} (status={state.get('status')!r}, keys={sorted(state.keys())})"
+        )
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    if vid.get("data"):
+        raw_mp4 = base64.b64decode(vid["data"])
+    elif vid.get("uri"):
+        raw_mp4 = download_media(vid["uri"])
+    else:
+        raise RuntimeError(f"Video item missing data/uri: {list(vid.keys())}")
+
+    with open(out_path, "wb") as fh:
+        fh.write(raw_mp4)
+    return {
+        "model": model,
+        "interaction_id": interaction_id,
+        "unit": unit,
+        "cycle": cycle,
+        "out_path": out_path,
+        "bytes": len(raw_mp4),
+    }
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Generate unit animation clips via Gemini Omni 1.2 Flash Interactions API")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Model ID (default: {DEFAULT_MODEL})")
+    p.add_argument("--unit", choices=sorted(UNIT_PROMPTS), default="spearman")
+    p.add_argument("--keyframe", required=True, help="960x960 #FF00FF reframed keyframe PNG")
+    p.add_argument("--out-dir", required=True, help="Directory for output MP4 clips")
+    p.add_argument("--cycles", nargs="+", choices=["idle", "move", "attack"], default=["idle", "move", "attack"])
+    p.add_argument("--duration", type=int, default=3, help="Clip duration in seconds (3-10 for first/last frame)")
+    p.add_argument("--resolution", choices=["360p", "720p", "1080p", "4k"], default="720p")
+    p.add_argument("--aspect", choices=["16:9", "9:16"], default="16:9")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+
+    results = []
+    for cycle in args.cycles:
+        pin_end = cycle in ("idle", "attack")
+        out_path = os.path.join(args.out_dir, f"{args.unit}_se_{cycle}.mp4")
+        res = generate_clip(
+            model=args.model,
+            unit=args.unit,
+            cycle=cycle,
+            keyframe_path=args.keyframe,
+            out_path=out_path,
+            duration_sec=args.duration,
+            resolution=args.resolution,
+            aspect_ratio=args.aspect,
+            pin_end=pin_end,
+            seed=args.seed,
+            dry_run=args.dry_run,
+        )
+        results.append(res)
+    print(json.dumps(results, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

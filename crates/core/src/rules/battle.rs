@@ -5,19 +5,17 @@
 //! unmodified state, then [`apply_fights`] sums the damage per unit and city and applies it at
 //! once, so kill order never matters and mutual kills are possible.
 //!
-//! Rolls: `Rng::derive(seed, [turn, COMBAT, stage, key(attacker), key(target)])`, attacker roll
-//! drawn first, then defender roll, each in 80..=120. Stage 0 is the ranged phase; movement
-//! round `r` is stage `1 + r`. Unit keys are the unit id; city keys are `1 << 32 | city id`.
+//! Combat is deterministic (rules 103): no dice, every hit deals its base damage (`combat::ROLL_MIN`,
+//! 100%). Stage 0 is the ranged phase; movement round `r` is stage `1 + r`.
 
 use super::{hostile, is_military, is_threat, promotion};
 use crate::bitset::BitSet;
-use crate::combat::{self, ROLL_MAX, ROLL_MIN};
+use crate::combat::{self, ROLL_MIN};
 use crate::data::{self, CAPTURE_RESISTANCE_TURNS};
 use crate::events::{Attacker, Defender, Event};
 use crate::experiments::FactionRule;
 use crate::hex::Hex;
 use crate::los;
-use crate::rng::{Rng, purpose};
 use crate::state::GameState;
 use crate::types::*;
 use crate::visibility;
@@ -64,47 +62,9 @@ pub struct Fight {
     pub defender_leaving: bool,
 }
 
-fn key(t: Target) -> u64 {
-    match t {
-        Target::Unit(u) => u.0 as u64,
-        Target::City(c) => (1u64 << 32) | c.0 as u64,
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests only: every combat roll is the average (100), for turn-by-turn worked examples.
-    pub(crate) static AVERAGE_ROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-fn average_rolls() -> bool {
-    AVERAGE_ROLLS.with(|c| c.get())
-}
-
-#[cfg(not(test))]
-fn average_rolls() -> bool {
-    false
-}
-
-/// The two rolls (attacker, defender) for a fight, derived from its identity only.
-pub fn rolls(state: &GameState, stage: u64, attacker: UnitId, target: Target) -> (i32, i32) {
-    if average_rolls() {
-        return (100, 100);
-    }
-    let mut rng = Rng::derive(
-        state.dice_seed(),
-        &[
-            state.turn as u64,
-            purpose::COMBAT,
-            stage,
-            attacker.0 as u64,
-            key(target),
-        ],
-    );
-    let a = rng.range(ROLL_MIN as i64, ROLL_MAX as i64) as i32;
-    let d = rng.range(ROLL_MIN as i64, ROLL_MAX as i64) as i32;
-    (a, d)
+/// The two rolls (attacker, defender) for a fight: always 100%, since combat has no dice (rules 103).
+pub fn rolls() -> (i32, i32) {
+    (ROLL_MIN, ROLL_MIN)
 }
 
 /// Whether another Spartan Hoplite of `u`'s empire stands on a tile next to it in this snapshot:
@@ -132,6 +92,7 @@ fn unit_defense_on(
     state: &GameState,
     u: &crate::state::Unit,
     terrain: Terrain,
+    in_city: bool,
     fortify: i32,
 ) -> Breakdown {
     let off = state.setup.rule_experiments.faction_rules_off;
@@ -146,6 +107,16 @@ fn unit_defense_on(
         terrain,
         fortify,
         promotion::level_for_rules(off, faction, u.xp),
+    );
+    combat::add_defense_perk_bonuses(
+        &mut strength,
+        off,
+        faction,
+        made_by,
+        u.kind,
+        &u.promotions,
+        terrain,
+        in_city,
     );
     combat::add_phalanx_rules(
         &mut strength,
@@ -192,12 +163,12 @@ pub fn plan_fight_on(
 /// fortification: a relief unit not yet in the city it is about to hold.
 fn plan_fight_inner(
     state: &GameState,
-    stage: u64,
+    _stage: u64, // unused since combat lost its dice (rules 103); removed in the roll cleanup
     attacker: UnitId,
     target: Target,
     kind: FightKind,
     defender_leaving: bool,
-    defend_on: Option<Terrain>,
+    defend_on: Option<(Terrain, bool)>,
 ) -> Fight {
     let level = |u: &crate::state::Unit| {
         promotion::level_for_rules(
@@ -207,6 +178,10 @@ fn plan_fight_inner(
         )
     };
     let a = &state.units[&attacker];
+    let target_wounded = match target {
+        Target::Unit(d) => state.units[&d].hp < data::UNIT_HP,
+        Target::City(_) => false,
+    };
     let mut attacker_strength = combat::attack_strength_rules(
         state.setup.rule_experiments.faction_rules_off,
         state.player(a.owner).faction,
@@ -219,6 +194,17 @@ fn plan_fight_inner(
         has_phalanx_neighbour(state, a),
         crate::resources::unit_unsupplied(state, a),
         matches!(target, Target::City(_)),
+    );
+    combat::add_attack_perk_bonuses(
+        &mut attacker_strength,
+        state.setup.rule_experiments.faction_rules_off,
+        state.player(a.owner).faction,
+        state.made_by(a),
+        a.kind,
+        &a.promotions,
+        kind == FightKind::Ranged,
+        matches!(target, Target::City(_)),
+        target_wounded,
     );
     let rules = state.setup.rule_experiments;
     let covered = siege_cover(state, a);
@@ -246,13 +232,17 @@ fn plan_fight_inner(
                     level(d),
                 ),
                 _ => {
-                    let terrain = defend_on.unwrap_or_else(|| {
-                        state.map.get(d.pos).map_or(Terrain::Plains, |t| t.terrain)
+                    let (terrain, in_city) = defend_on.unwrap_or_else(|| {
+                        (
+                            state.map.get(d.pos).map_or(Terrain::Plains, |t| t.terrain),
+                            state.city_at(d.pos).is_some(),
+                        )
                     });
                     unit_defense_on(
                         state,
                         d,
                         terrain,
+                        in_city,
                         if defender_leaving || defend_on.is_some() {
                             0
                         } else {
@@ -263,6 +253,17 @@ fn plan_fight_inner(
             };
             let mut strength = strength;
             if kind == FightKind::Meeting {
+                combat::add_attack_perk_bonuses(
+                    &mut strength,
+                    state.setup.rule_experiments.faction_rules_off,
+                    state.player(d.owner).faction,
+                    state.made_by(d),
+                    d.kind,
+                    &d.promotions,
+                    false,
+                    false,
+                    a.hp < data::UNIT_HP,
+                );
                 combat::add_phalanx_rules(
                     &mut strength,
                     state.setup.rule_experiments.faction_rules_off,
@@ -296,6 +297,16 @@ fn plan_fight_inner(
             )
         }
     };
+    if kind == FightKind::Melee {
+        combat::add_river_crossing_penalty_rules(
+            &mut attacker_strength,
+            state.setup.rule_experiments.faction_rules_off,
+            state.made_by(a),
+            a.kind,
+            false,
+            state.map.has_river_between(a.pos, at),
+        );
+    }
     if let Target::Unit(d) = target {
         combat::add_fight_class_bonus_rules(
             &mut defender_strength,
@@ -307,7 +318,7 @@ fn plan_fight_inner(
             kind == FightKind::Ranged,
         );
     }
-    let (attacker_roll, mut defender_roll) = rolls(state, stage, attacker, target);
+    let (attacker_roll, mut defender_roll) = rolls();
     let normal_damage = combat::damage(
         attacker_strength.total,
         defender_strength.total,
@@ -547,7 +558,7 @@ fn direct_damage(
             FightKind::Melee
         },
         leaving.contains(&unit),
-        supporter.then_some(terrain),
+        supporter.then_some((terrain, true)),
     );
     combat::damage(
         planned.attacker_strength.total,
@@ -576,13 +587,13 @@ pub fn soak(state: &GameState, unit: UnitId, attackers: &[UnitId], terrain: Terr
                 Target::Unit(unit),
                 FightKind::Melee,
                 true,
-                Some(terrain),
+                Some((terrain, true)),
             );
             let hit = combat::damage(f.attacker_strength.total, f.defender_strength.total, 100);
             hp * 1000 / i64::from(hit.max(1))
         })
         .min()
-        .unwrap_or_else(|| hp * i64::from(unit_defense_on(state, u, terrain, 0).total))
+        .unwrap_or_else(|| hp * i64::from(unit_defense_on(state, u, terrain, true, 0).total))
 }
 
 /// Take a city's Walls down: every building of the Walls line goes, the level is 0 and the bar's
@@ -591,6 +602,7 @@ pub fn soak(state: &GameState, unit: UnitId, attackers: &[UnitId], terrain: Terr
 pub fn destroy_walls(city: &mut crate::state::City) {
     city.buildings.retain(|b| !data::is_walls_line(*b));
     city.walls_level = 0;
+    city.walls_upgrades = 0;
     city.walls_damage = 0;
     city.walls_breached_by = None;
 }
@@ -710,7 +722,7 @@ fn split_counterattacks(state: &GameState, fights: &mut [Fight], events: &[Event
                     Target::Unit(*s),
                     FightKind::Melee,
                     true,
-                    Some(*terrain),
+                    Some((*terrain, true)),
                 );
                 total += combat::damage(
                     reply.defender_strength.total,
@@ -1146,6 +1158,13 @@ pub fn ranged_target(
     if !state.unit_in_open_land(u) {
         return Err("Cannot attack from closed foreign territory".into());
     }
+    if state
+        .map
+        .get(u.pos)
+        .is_some_and(|t| t.terrain == Terrain::Coast)
+    {
+        return Err("Embarked units cannot make ranged attacks".into());
+    }
     let stats = state.unit_stats_of(u);
     if stats.ranged <= 0 {
         return Err(format!("{} has no ranged attack", data::unit_name(u.kind)));
@@ -1395,6 +1414,16 @@ pub fn resolve_ranged(
                     u.xp,
                 ),
             );
+            combat::add_defense_perk_bonuses(
+                &mut defense,
+                state.setup.rule_experiments.faction_rules_off,
+                state.player(u.owner).faction,
+                state.made_by(u),
+                u.kind,
+                &u.promotions,
+                state.map.get(u.pos).map_or(Terrain::Plains, |t| t.terrain),
+                state.city_at(u.pos).is_some(),
+            );
             combat::add_phalanx_rules(
                 &mut defense,
                 state.setup.rule_experiments.faction_rules_off,
@@ -1409,21 +1438,7 @@ pub fn resolve_ranged(
                 false,
                 crate::resources::unit_unsupplied(state, u),
             );
-            let mut rng = Rng::derive(
-                state.dice_seed(),
-                &[
-                    u64::from(state.turn),
-                    purpose::COMBAT,
-                    STAGE_RANGED,
-                    key(Target::City(city.id)),
-                    key(Target::Unit(u.id)),
-                ],
-            );
-            let roll = if average_rolls() {
-                100
-            } else {
-                rng.range(i64::from(ROLL_MIN), i64::from(ROLL_MAX)) as i32
-            };
+            let roll = ROLL_MIN;
             let damage = combat::damage(attack.total, defense.total, roll);
             shots.push(CityShot {
                 city: city.id,
@@ -2777,8 +2792,8 @@ mod tests {
             assert_eq!(defender_strength.total, 8);
             assert_eq!(*damage_to_defender, combat::damage(15, 8, *attacker_roll));
         }
-        let (ra, _) = rolls(&s, STAGE_RANGED, a, Target::Unit(b));
-        let (rb, _) = rolls(&s, STAGE_RANGED, b, Target::Unit(a));
+        let (ra, _) = rolls();
+        let (rb, _) = rolls();
         // Healing does not apply: both fought.
         assert_eq!(next.units[&b].hp, 100 - combat::damage(15, 8, ra));
         assert_eq!(next.units[&a].hp, 100 - combat::damage(15, 8, rb));

@@ -92,7 +92,7 @@ use crate::data;
 use crate::events::{Event, PursuitOutcome};
 use crate::hex::Hex;
 use crate::path;
-use crate::rng::{Rng, purpose};
+use crate::rng::purpose;
 use crate::state::{GameState, Unit};
 use crate::types::*;
 use crate::visibility;
@@ -101,9 +101,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `path::exit_distances` for `open` tiles on the real map, with every city centre a wall: a
 /// unit stranded in closed land never routes out through a foreign city, since it could not
 /// stop there (game-rules "Passage and closed borders").
-fn exits_from(state: &GameState, open: impl Fn(Hex) -> bool) -> Vec<i32> {
+fn exits_from(state: &GameState, owner: PlayerId, open: impl Fn(Hex) -> bool) -> Vec<i32> {
     let cities: BTreeSet<Hex> = state.cities.values().map(|c| c.pos).collect();
-    path::exit_distances_around(&state.map, open, |h| cities.contains(&h))
+    path::exit_distances_with_passable(
+        &state.map,
+        |h| state.tile_move_cost_for(owner, h).is_some(),
+        open,
+        |h| cities.contains(&h),
+    )
 }
 
 /// A unit may step if it can pay for it, or always when it still has full moves.
@@ -287,6 +292,13 @@ struct Pursuit {
     awaiting: BTreeSet<UnitId>,
     /// Pursuer -> the tile where it fought its target.
     fought: BTreeMap<UnitId, Hex>,
+    /// Pursuer -> the hostile escort screening its civilian target, when it steps in to fight it.
+    screening: BTreeMap<UnitId, UnitId>,
+    /// Pursuers that fought the escort screening their target, whether or not the escort fell:
+    /// the battle explains why the order stopped.
+    fought_escort: BTreeSet<UnitId>,
+    /// Pursuers stopped beside a civilian target because it stands in a hostile city.
+    sheltered: BTreeSet<UnitId>,
     /// Units whose melee fight or meeting this turn left the other side standing. Their order
     /// ends after movement: one attack per order, never a standing re-attack (G18).
     engaged: BTreeSet<UnitId>,
@@ -391,7 +403,7 @@ fn can_reach_at_turn_start(
             .is_some_and(|t| state.passage_allowed(owner, u.kind, t.owner))
     };
     let in_closed = !open(u.pos);
-    let exits = in_closed.then(|| exits_from(state, open));
+    let exits = in_closed.then(|| exits_from(state, owner, open));
     let avoid = |h: Hex| -> bool {
         if h == at {
             return false;
@@ -417,13 +429,13 @@ fn can_reach_at_turn_start(
         if !path::border_step(&state.map, a, b, open, exits.as_deref()) {
             return None;
         }
-        state.unit_step_cost(u, b)
+        state.unit_edge_cost(u, a, b)
     }) else {
         return false;
     };
-    path::path_turns(
+    path::path_turns_by_step(
         &route,
-        |h| state.unit_step_cost(u, h).unwrap_or(1),
+        |a, b| state.unit_edge_cost(u, a, b).unwrap_or(1),
         (u.pos, u.moves_left, max_moves),
         |_| false,
         |_| false,
@@ -669,7 +681,31 @@ fn finish_pursuits(
         }
         // One turn, one attack (G18): the order never carries over to another turn.
         end_pursuit(state, id);
-        if fought.is_none() {
+        if fought.is_none()
+            && p.sheltered.contains(&id)
+            && state
+                .city_at(target_pos)
+                .is_some_and(|c| !state.same_team(owner, c.owner))
+        {
+            let (target_owner, target_kind, _) = target_now.expect("sheltered target");
+            let target_faction = state.player(target_owner).faction;
+            let name = crate::data::unit_name_for(target_faction, target_kind);
+            let adjective = crate::data::faction_adjective(target_faction);
+            let attacker_name =
+                crate::data::unit_name_for(state.player(owner).faction, state.units[&id].kind);
+            events.push(Event::MoveBlocked {
+                unit: id,
+                owner,
+                at,
+                toward: target_pos,
+                reason: format!(
+                    "The {adjective} {name} took shelter in a city before your {attacker_name} reached it."
+                ),
+            });
+            continue;
+        }
+        // A pursuer that fought the escort screening its target: the battle explains the stop.
+        if fought.is_none() && !p.fought_escort.contains(&id) {
             let outcome = if Some(target_pos) != start {
                 PursuitOutcome::Followed
             } else {
@@ -824,10 +860,10 @@ fn attacking_in_place(
 }
 
 /// Whether `id`'s melee attack this round is sure to leave its own tile free (issue 892): its
-/// goto holds an enemy military unit (a city still at HP never counts) that it kills even on
-/// its lowest roll, while the defender's highest roll cannot kill it. The odds are the same as
-/// the attack forecast's (a 100% kill chance with a 0% loss chance), so the route a player is
-/// shown is the route resolution plans. The real rolls are never consulted.
+/// goto holds an enemy military unit (a city still at HP never counts) that it kills while the
+/// defender's return blow cannot kill it. Combat is exact (rules 103), so this is the attack
+/// forecast's own answer (a 100% kill chance with a 0% loss chance), and the route a player is
+/// shown is the route resolution plans.
 fn sure_to_clear(state: &GameState, occ: &BTreeMap<Hex, Occ>, id: UnitId) -> bool {
     let u = &state.units[&id];
     if !is_military(u.kind) || !data::attacks_in_melee(u.kind) {
@@ -974,7 +1010,7 @@ impl RoundRouting {
 
     fn exits_for(&mut self, state: &GameState, owner: PlayerId) -> &[i32] {
         self.exits.entry(owner).or_insert_with(|| {
-            exits_from(state, |h| {
+            exits_from(state, owner, |h| {
                 state
                     .map
                     .get(h)
@@ -1050,17 +1086,27 @@ fn next_step(
         (flags[i] & BIT_PASSABLE_CITY) != 0
             || (i != start_idx && (flags[i] & BIT_PASSABLE_FRIEND) != 0)
     };
+    let can_embark = state.can_embark_coast(owner);
+    let map = &state.map;
     let cost = |ai: usize, bi: usize| -> Option<i32> {
         let border_ok = (flags[bi] & BIT_OPEN) != 0
             || ((flags[ai] & BIT_OPEN) == 0 && exits.is_some_and(|d| d[bi] < d[ai]));
         if !border_ok {
             return None;
         }
-        let base = state.map.move_cost_at(bi)?;
+        if can_embark && map.tiles[bi].terrain == Terrain::Coast {
+            return Some(1);
+        }
+        let base = map.move_cost_at(bi)?;
+        if map.tiles[ai].terrain == Terrain::Coast {
+            return Some(1);
+        }
+        let step = state.map.step_cost_at(ai, bi)?;
         Some(if is_chariot {
-            data::chariot_step_cost(base, max_moves)
+            let river = step - base;
+            data::chariot_step_cost(base, max_moves) + river
         } else {
-            base
+            step
         })
     };
 
@@ -1083,7 +1129,7 @@ fn next_step(
         && (step == goto
             || charging_friend
             || !passable(step_idx)
-            || path::crossing_faults(
+            || path::crossing_faults_with_bonus(
                 &u.path,
                 pos,
                 |a, b| {
@@ -1096,6 +1142,14 @@ fn next_step(
                 |h| state.map.index(h).is_some_and(avoid),
                 |h| state.map.index(h).is_some_and(passable),
                 max_moves,
+                |h| {
+                    i32::from(
+                        state
+                            .map
+                            .get(h)
+                            .is_some_and(|t| t.terrain == Terrain::Coast),
+                    ) * crate::data::COAST_MOVES
+                },
             )
             .is_empty())
     {
@@ -1565,7 +1619,7 @@ fn movement_round(
             let cursor = path.iter().position(|h| *h == u.pos).map_or(0, |i| i + 1);
             path.get(cursor)
                 .copied()
-                .filter(|h| u.pos.distance(*h) == 1 && state.map.move_cost(*h).is_some())
+                .filter(|h| u.pos.distance(*h) == 1 && state.unit_step_cost(u, *h).is_some())
                 .filter(|h| {
                     // Planning validates remembered borders; resolution must also honor
                     // borders revealed along the route, without probing them in validate.
@@ -1575,7 +1629,7 @@ fn movement_round(
                             .get(at)
                             .is_some_and(|t| state.passage_allowed(u.owner, u.kind, t.owner))
                     };
-                    let exits = (!open(u.pos)).then(|| exits_from(state, open));
+                    let exits = (!open(u.pos)).then(|| exits_from(state, u.owner, open));
                     path::border_step(&state.map, u.pos, *h, open, exits.as_deref())
                 })
                 .map(|h| vec![h])
@@ -1635,7 +1689,7 @@ fn movement_round(
             if let Some((landing, total)) = path::hop(
                 route,
                 u.pos,
-                |_, h| state.unit_step_cost(u, h),
+                |a, b| state.unit_edge_cost(u, a, b),
                 |h| {
                     state.map.index(h).is_some_and(|i| {
                         (flags[i] & BIT_PASSABLE_CITY) != 0
@@ -1683,7 +1737,7 @@ fn movement_round(
         }
         let cost = hop_cost.unwrap_or_else(|| {
             state
-                .unit_step_cost(u, to)
+                .unit_edge_cost(u, u.pos, to)
                 .expect("path steps are passable")
         });
         let normal_step = can_step(u.moves_left, max_moves, cost);
@@ -1772,8 +1826,10 @@ fn movement_round(
             stopped.insert(id);
             continue;
         }
-        // A pursuit attacks only the unit it was ordered to attack: if the target now stands
-        // under another defender (an escort, its city), the pursuer stops beside it.
+        // A pursuit attacks the unit it was ordered to attack. A hostile civilian that moved
+        // under a hostile escort is screened by it: the pursuer fights the escort under the
+        // ordinary combat rules (rules 102), and takes the civilian only if it wins and moves in.
+        // Under any other defender (a city, a military target's new stack) it stops beside it.
         if let Some(&(target, _)) = pursuit.chasing.get(&id)
             && to == goto
             && u.attack_target == Some(target)
@@ -1783,14 +1839,25 @@ fn movement_round(
                 combat::city_tile_defender(state.cities[&c].hp, true)
                     == combat::CityTileDefender::City
             });
+            let escort_screens = o.civilian == Some(target)
+                && o.military.as_ref().is_some_and(hostile_unit)
+                && o.city.is_none();
             let hits_target = if o.military.is_some() {
-                o.military == Some(target) && !shielded
+                (o.military == Some(target) || escort_screens) && !shielded
             } else {
                 o.civilian == Some(target) && !o.city.iter().any(hostile_city)
             };
             if !hits_target {
+                if o.civilian == Some(target) && o.city.iter().any(hostile_city) {
+                    pursuit.sheltered.insert(id);
+                }
                 stopped.insert(id);
                 continue;
+            }
+            if escort_screens && o.military != Some(target) {
+                pursuit
+                    .screening
+                    .insert(id, o.military.expect("escort screens"));
             }
         }
         let step = if !military {
@@ -2130,6 +2197,9 @@ fn movement_round(
                     pursuit.fought.insert(pursuer, f.at);
                 }
             }
+            if pursuit.screening.get(&f.attacker) == Some(&d) {
+                pursuit.fought_escort.insert(f.attacker);
+            }
         }
     }
     let attackers: BTreeSet<UnitId> = fights
@@ -2337,25 +2407,18 @@ fn movement_round(
                 continue;
             }
         }
-        let mut eligible: Vec<_> = rivals
+        // Otherwise the healthiest eligible unit takes it; among equally healthy units the
+        // strongest (meeting strength, promotions included), then the lowest unit id (rules 103;
+        // before, a seeded draw).
+        let chosen = rivals
             .into_iter()
             .filter(|r| !pinned.contains(r) && data::attacks_in_melee(state.units[r].kind))
-            .collect();
-        let best_hp = eligible.iter().map(|r| state.units[r].hp).max();
-        eligible.retain(|r| Some(state.units[r].hp) == best_hp);
-        eligible.sort_by_key(|r| intents[r].from);
-        if !eligible.is_empty() {
-            let mut rng = Rng::derive(
-                state.dice_seed(),
-                &[
-                    state.turn as u64,
-                    purpose::CITY_CAPTURE,
-                    tile.q as u64,
-                    tile.r as u64,
-                ],
-            );
-            let chosen = rng.range(0, eligible.len() as i64 - 1) as usize;
-            team_captors.insert(*tile, eligible[chosen]);
+            .max_by_key(|r| {
+                let u = &state.units[r];
+                (u.hp, contest_strength(state, u), std::cmp::Reverse(*r))
+            });
+        if let Some(chosen) = chosen {
+            team_captors.insert(*tile, chosen);
         }
     }
     // Units of teams not at war contesting one tile: the strongest side moves in, the others

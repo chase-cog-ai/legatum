@@ -1,7 +1,7 @@
 import { isBarbarian, ownerName } from '../barbarians';
 import { atWar, barbariansSpareMe, canEnter } from '../diplomacy';
 import { useLayoutEffect } from 'react';
-import { useGame } from '../store';
+import { isReadOnlyObserver, useGame } from '../store';
 import { feel } from '../feel';
 import type { Faction, Order, PlayerView, UnitKind, UnitView } from '../types';
 import { UNSUPPLIED_STRENGTH_PERCENT } from '../resources';
@@ -11,7 +11,7 @@ import { roadBonusText } from '../path';
 import { siegeCityBonus, siegeTier } from '../combat';
 import { ARTILLERY_HEADLINE, builtInSiege, canAutoExplore, firesIndirect, CLASS_NAME, CLASS_NOTE, attacksInMelee, eraName, HARRYING_HEADLINE, isHorseMounted, minCityGap, RULES, SIEGE_USES_IRON, UNIT_STATS, ignoresWounds, itemName, unitClass, unitEraTier, wallLevelLabel } from '../data';
 import { occupationLead, occupationNote } from './forecastWarnings';
-import { describeOrder, errorsWhere, orderUnit, pendingUnitOrder, sleepOrderText } from '../orders';
+import { canUnitFortify, describeOrder, errorsWhere, orderUnit, pendingPromoteOrder, pendingUnitOrder, sleepOrderText } from '../orders';
 import {
   toggleAutoExploreSelected,
   toggleMoveSelected,
@@ -19,6 +19,7 @@ import {
   disbandSelected,
   foundCitySelected,
   pillageSelected,
+  promoteSelected,
   sleepSelected,
   healSelected,
   healBlocker,
@@ -35,7 +36,8 @@ import { isExploring } from '../automation';
 import { PlayerBadge } from './PlayerBadge';
 import { useScrollHint } from './useScrollHint';
 import { useUnitCardLeads } from './turnLead';
-import { MAX_LEVEL, STRENGTH_PERCENT, strengthBonus } from '../promotion';
+import { MAX_LEVEL, PROMOTION_HEAL_HP, STRENGTH_PERCENT, perkName, perkSummary, strengthBonus } from '../promotion';
+import { Star } from '../brand/ornaments';
 import { attackableEnemies, unitEra } from '../map/unitEra';
 import { EraTab } from './EraTab';
 import { coloniaSiteKnown, foundCityUnitBlocker, isFounderCandidate, settlementSite } from '../settlement';
@@ -73,11 +75,11 @@ function coloniaSiteHere(view: PlayerView, unit: UnitView): boolean {
 export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: PlayerView; peek?: boolean }) {
   const { scroll, overflow } = useScrollHint();
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [unit.id, scroll]);
-  const orders = useGame((s) => s.orders[s.seat]);
+  const orders = useGame((s) => s.orders[s.seat]) ?? [];
   const leads = useUnitCardLeads();
-  const errors = useGame((s) => s.errors[s.seat]);
+  const errors = useGame((s) => s.errors[s.seat]) ?? [];
   const mode = useGame((s) => s.mode);
-  const observerActive = useGame((s) => s.observer.active);
+  const observerActive = useGame(isReadOnlyObserver);
   const mine = !observerActive && unit.owner === view.me;
   // The game is decided (or we are in Observer Mode): the map stays open to look around, but no unit awaits orders and none can be given.
   const over = view.finished || observerActive;
@@ -86,15 +88,18 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
   const strengthKey = strengthTargets.length > 0;
   const barbarianStrengthKey = barbariansSpareMe(view) && strengthTargets.some((u) => isBarbarian(u.owner));
   const onlyBarbarianStrength = barbarianStrengthKey && strengthTargets.every((u) => isBarbarian(u.owner));
-  const closed = mine && !canEnter(view, unit.kind, view.tiles[tileIndex(unit.pos, view.width, view.height)]?.owner ?? null);
+  const unitTile = view.tiles[tileIndex(unit.pos, view.width, view.height)];
+  const onWater = unitTile?.terrain === 'Coast';
+  const canFortify = canUnitFortify(view, unit);
+  const closed = mine && !canEnter(view, unit.kind, unitTile?.owner ?? null);
   const owner = view.players.find((p) => p.id === unit.owner);
   // A unit standing in a city: one click opens the city (the hex itself selects the units first).
   const cityHere = view.cities.find((c) => hexEq(c.pos, unit.pos));
   // Standing on a Yam Relay Station holder's land at Peace: the road is open now and closes if the Station changes hands.
-  const roadOwner = mine ? view.tiles[tileIndex(unit.pos, view.width, view.height)]?.owner ?? null : null;
+  const roadOwner = mine ? unitTile?.owner ?? null : null;
   const onRoad = roadOwner !== null && view.players.find((p) => p.id === roadOwner)?.team !== view.team && !!view.courier_halls?.some((h) => h.holder === roadOwner) && !atWar(view, roadOwner);
   // A unit that starts its turn on a road gets extra moves (+1, +2 with Railways): say so where the number is.
-  const onRoadTile = mine && !!view.tiles[tileIndex(unit.pos, view.width, view.height)]?.road;
+  const onRoadTile = mine && !!unitTile?.road;
   const level = unit.level ?? 0;
   // An idle unit's strength as the forecast counts it: the core's own loss, off the strength shown.
   const idleLoss = unit.unsupplied ? unit.unsupplied_loss ?? 0 : 0;
@@ -102,6 +107,7 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
   const teammate = !mine && owner?.team === view.team;
   const exploring = isExploring(unit, orders);
   const pending = pendingUnitOrder(orders, unit.id);
+  const pendingPromote = pendingPromoteOrder(orders, unit.id);
   // The Heal order that just ended at full health: the card and the Next decision button say so, not only the report.
   const healedLastTurn = useGame((st) => !!st.report?.events?.[st.seat]?.some((e) => e.type === 'UnitHealed' && e.unit === unit.id));
   // A garrison its city's occupation lock just released: it asks for orders like an idle unit until answered.
@@ -173,16 +179,16 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
   // command entry points (validation, advance and feedback) as the full panel.
   if (peek) return <div className={`phone-primary-actions${mine && unit.kind === 'Scout' ? ' phone-scout-actions' : ''}`} aria-label={`${unit.kind} primary actions`}>
     {mine ? <>
-      {/* A Scout's primary action is exploring, as in the full panel; Wait stays one tap away. */}
+      {/* A Scout's primary action is exploring, as in the full panel; Sleep stays one tap away. */}
       {unit.kind === 'Scout' && <button className="btn primary" data-primary-action disabled={view.finished} aria-pressed={exploring}
         onClick={toggleAutoExploreSelected}>{exploring ? 'Stop auto-explore' : 'Auto-explore'}</button>}
       <button className={`btn${unit.kind === 'Scout' ? '' : ' primary'}`} data-primary-action={unit.kind === 'Scout' ? undefined : true} disabled={view.finished || !!foundBlocked}
         aria-describedby={foundBlocked ? 'phone-found-blocked' : undefined}
         aria-pressed={canFound ? pending?.type === 'FoundCity' : standing === 'Sleep'}
         onClick={canFound ? foundCitySelected : sleepSelected}>
-        {canFound ? foundLabel : unit.military && unit.kind !== 'Scout' ? 'Fortify' : 'Wait'}
+        {canFound ? foundLabel : canFortify ? 'Fortify' : 'Sleep'}
         {/* The peek row has no room for a sentence: the short reason, in the button; the full one is in the sheet. */}
-        {foundBlocked && <small className="phone-action-why" id="phone-found-blocked">{foundBlocked.split(':')[0].replace(/\.$/, '')}</small>}
+        {foundBlocked && <small className="phone-action-why" id="phone-found-blocked">{(foundBlocked.split(':')[0] ?? '').replace(/\.$/, '')}</small>}
       </button>
       {unit.kind !== 'Scout' && canAutoExplore(unit.kind) && !locked && <button className="btn" disabled={view.finished} aria-pressed={exploring}
         onClick={toggleAutoExploreSelected}>{exploring ? 'Stop auto-explore' : 'Auto-explore'}</button>}
@@ -205,6 +211,15 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
           </div>
           {cityHere && <p className="up-city" data-testid="unit-open-city">In {cityHere.name}<span aria-hidden="true"> · </span><button className="link" onClick={() => { useGame.getState().select({ kind: 'city', id: cityHere.id }); feel.select(); }}>Open city</button></p>}
           {unit.military && <PromotionLine unit={unit} faction={owner?.faction} />}
+          {(unit.promotions?.length ?? 0) > 0 && (
+            <div className="up-perks" data-testid="unit-veteran-perks">
+              {unit.promotions!.map((perk) => (
+                <Tip key={perk} as="span" className="up-perk-pill" content={`${perkName(perk)}: ${perkSummary(perk)}. Persists through unit upgrades.`}>
+                  <Star size={9} /> {perkName(perk)}
+                </Tip>
+              ))}
+            </div>
+          )}
           {mine && isColoniaFounder(view, unit.id) && <p className="up-colonia" data-testid="unit-colonia"><Icon name="goal-colonia" size={14} /> Can found your Colonia Victrix{coloniaHere ? ' here' : ''} (+{factionGoalVp('Rome')} VP){coloniaHere ? '' : coloniaSiteKnown(view) === false ? `. No site known yet: it must be within ${COLONIA_REACH} tiles of a rival's land.` : ': gilt rings on the Settle lens mark the sites'}</p>}
         </div>
         {status && <div className={`up-status ${broken ? 'bad' : pending ? 'pending' : exploring || unit.goto || standing ? 'standing' : ''}`}><Amounts text={status} />{broken && ' · won’t resolve'}</div>}
@@ -258,6 +273,7 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
       </div>
       {mine && !over && (
         <div className="actions">
+          {unit.promotion_choices && <VeteranPromotionPicker unit={unit} pending={pendingPromote} />}
           {unit.kind === 'Scout' && exploreAction}
           {canFound && (
             <Action label={foundLabel} hotkey="B" primary={coloniaHere || (leads && roleAction)} active={pending?.type === 'FoundCity'} onClick={foundCitySelected}
@@ -285,7 +301,7 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
             tip="Choose a tile on the map. Your route and combat forecast appear before you click. Esc cancels targeting. You can also right-click a destination, or drag from the unit to plot a path." />}
           {unit.kind !== 'Scout' && exploreAction}
           {!locked && unit.ranged > 0 && (
-            <Action label="Ranged Attack" disabled={closed} reason={closed ? "Leave closed foreign territory before attacking" : undefined} hotkey="R" active={mode === 'ranged' || pending?.type === 'RangedAttack'} onClick={toggleRangedMode} tip={bow ? `Shoot a target ${unit.range === 1 ? 'next to' : `within ${unit.range} tiles of`} this ${fromLabel}, from where it stands: no return fire, and it never moves. A shot cannot take a city. Right-click the target instead to charge it. One order a turn.` : `Pick a target within ${unit.range} tiles. Only if the unit doesn't move this turn.`} />
+            <Action label="Ranged Attack" disabled={closed || onWater} reason={closed ? "Leave closed foreign territory before attacking" : onWater ? "Embarked units cannot make ranged attacks" : undefined} hotkey="R" active={mode === 'ranged' || pending?.type === 'RangedAttack'} onClick={toggleRangedMode} tip={bow ? `Shoot a target ${unit.range === 1 ? 'next to' : `within ${unit.range} tiles of`} this ${fromLabel}, from where it stands: no return fire, and it never moves. A shot cannot take a city. Right-click the target instead to charge it. One order a turn.` : `Pick a target within ${unit.range} tiles. Only if the unit doesn't move this turn.`} />
           )}
           {!locked && unit.ranged > 0 && view.cities.some((c) => c.owner === view.me && c.pos.q === unit.pos.q && c.pos.r === unit.pos.r) && (
             <Action label={standing === 'AutoFire' ? 'Stop auto-fire' : 'Auto-fire from city'} icon="mark-autofire" hotkey="V"
@@ -293,17 +309,17 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
               onClick={toggleAutoFireSelected}
               tip={`Hold this city and shoot the best enemy in range each turn.${barbariansSpareMe(view) ? ' It never shoots barbarians, because they don\'t attack you.' : ''} It never moves, declares War or spends Gold. Move the unit or turn this off to take control; a shot you order sets this turn’s target.`} />
           )}
-          {/* The idle orders sit right under the unit's own actions, above Improve, so a 600 px window shows them without scrolling. Fortify for military units, Wait for civilians, and Skip. */}
+          {/* The idle orders sit right under the unit's own actions, above Improve, so a 600 px window shows them without scrolling. Fortify for military units on land, Sleep for civilians or embarked units, and Skip. */}
           <div className="unit-orders">
             <div className={`act-pair${healOffered ? ' has-heal' : ''}`}>
-              {!locked && <Action label={unit.military && unit.kind !== 'Scout' ? 'Fortify' : 'Wait'} icon={unit.military && unit.kind !== 'Scout' ? 'fortify' : 'mark-sleep'} hotkey="F" active={standing === 'Sleep'} onClick={sleepSelected}
-                tip={`Stay here${unit.military && unit.kind !== 'Scout' ? ', healing and fortifying' : ', healing and resting'}, until you give another order or an enemy military unit newly comes into sight within this unit's movement range. Enemies already that close when you choose this order do not wake it again.${closed ? ' No fortification or healing in closed foreign territory.' : ''}${unit.ranged > 0 ? ' A unit that is waiting does not fire.' : ''}`} />}
+              {!locked && <Action label={canFortify ? 'Fortify' : 'Sleep'} icon={canFortify ? 'fortify' : 'mark-sleep'} hotkey="F" active={standing === 'Sleep'} onClick={sleepSelected}
+                tip={`Stay here${canFortify ? ', healing and fortifying' : ', healing and resting'}, until you give another order or an enemy military unit newly comes into sight within this unit's movement range. Enemies already that close when you choose this order do not wake it again.${onWater ? ' No fortification bonus on Coast.' : ''}${closed ? ' No fortification or healing in closed foreign territory.' : ''}${unit.ranged > 0 ? ' A unit that is waiting does not fire.' : ''}`} />}
               {healOffered && <Action label="Heal" icon="mark-heal" hotkey="H" active={standing === 'Heal'} onClick={healSelected} disabled={!!healBlocked && standing !== 'Heal'} describedBy={healBlocked ? healReasonId : undefined}
                 tip={<>
                   <p>Rests until at full health, then asks for orders again. {healForecastText ?? 'It heals nothing where it stands.'}</p>
-                  <p>It fortifies as it rests and wakes early if an enemy military unit newly comes into sight within its movement range. Any new order replaces it.</p>
+                  <p>{canFortify ? 'It fortifies as it rests and wakes' : 'It wakes'} early if an enemy military unit newly comes into sight within its movement range. Any new order replaces it.</p>
                 </>} />}
-              {!locked && <Action label="Skip this turn" icon="mark-skip" hotkey="Space" active={pending?.type === 'SkipUnit'} onClick={skipSelected} tip="Do nothing this turn. Cancels Fortify, Wait or Heal, or a destination, and the unit asks for orders again next turn." />}
+              {!locked && <Action label="Skip this turn" icon="mark-skip" hotkey="Space" active={pending?.type === 'SkipUnit'} onClick={skipSelected} tip="Do nothing this turn. Cancels Fortify, Sleep or Heal, or a destination, and the unit asks for orders again next turn." />}
             </div>
             {healOffered && healBlocked && standing !== 'Heal' && <p className="act-reason" id={healReasonId} data-testid="heal-blocked">{healBlocked}</p>}
           </div>
@@ -317,6 +333,7 @@ export function UnitPanel({ unit, view, peek = false }: { unit: UnitView; view: 
       )}
       {/* Contextual notes stay in the scrolling side panel. */}
       <div className="up-hints">
+        {onWater && <div className="hint" data-testid="embarked-note">Embarked on Coast: no terrain defence or fortification bonus.</div>}
         {isHorseMounted(unit.kind as UnitKind) && <div className="hint" data-testid="harrying-note">{HARRYING_HEADLINE}</div>}
         {(unit.siege || builtInSiege(unit.kind as UnitKind)) && <div className="hint" data-testid="siege-note">{siegeNote(view, unit)}</div>}
         {firesIndirect(unit.kind) && <div className="hint">{ARTILLERY_HEADLINE}</div>}
@@ -356,6 +373,38 @@ function RetireAction({ unit, view, retiring, blocker }: { unit: UnitView; view:
       <p>{goal.name}: retire {r.target} veterans (promotion level {r.level} or higher) in a city with an Agoge. Each leaves your army for good; the {vp} VP is kept once the last is retired.</p>
       <p>{r.retired} of {r.target} retired so far.</p>
     </>} />;
+}
+
+/** Inline binary A/B veteran specialization picker shown when a ground combat unit has an unpicked tier ready. */
+function VeteranPromotionPicker({ unit, pending }: { unit: UnitView; pending?: Order }) {
+  const choices = unit.promotion_choices;
+  if (!choices) return null;
+  const tier = (unit.promotions?.length ?? 0) + 1;
+  const heal = Math.min(PROMOTION_HEAL_HP, Math.max(0, 100 - unit.hp));
+  return (
+    <section className="unit-promote" aria-label="Veteran promotion" data-testid="veteran-promotion-picker">
+      <div className="promote-head">
+        <span><Star size={10} /> Promotion · Tier {tier}</span>
+        <span className="promote-heal">{heal > 0 ? `+${heal} health` : 'Full health'}</span>
+      </div>
+      <div className="promote-choices">
+        {choices.map((perk) => {
+          const active = pending?.type === 'PromoteUnit' && pending.perk === perk;
+          return (
+            <Tip key={perk} className="promote-choice-wrap" content={<>
+              <p><b>{perkName(perk)}:</b> {perkSummary(perk)}.</p>
+              <p>{heal > 0 ? `Restores +${heal} health immediately (to ${unit.hp + heal}/100).` : `Restores up to +${PROMOTION_HEAL_HP} health when wounded.`} Free action — this unit still acts this turn; persists through unit upgrades.</p>
+            </>}>
+              <button type="button" className={`promote-choice${active ? ' active' : ''}`} aria-pressed={active} data-testid={`promote-choice-${perk}`} onClick={() => promoteSelected(perk)}>
+                <span className="promote-choice-name">{perkName(perk)}</span>
+                <small className="promote-choice-effect">{perkSummary(perk)}</small>
+              </button>
+            </Tip>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 /** Level, XP and what the next level needs. Levels are public; XP is the owner's. */

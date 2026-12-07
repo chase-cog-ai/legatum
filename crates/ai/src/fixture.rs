@@ -68,6 +68,16 @@ pub const ORDINARY_BUILDINGS: [BuildingKind; 5] = [
 ];
 
 /// The full research queue ordered, if any.
+/// A view recorded before rules 104: the empire keeps what its four split technologies gave
+/// (`legatum_core::eras::grant_split_techs`, for a view).
+pub fn grant_split_techs(view: &mut PlayerView) {
+    for (_, old, new) in legatum_core::eras::SPLIT_TECHS {
+        if view.research.known.contains(&old) && !view.research.known.contains(&new) {
+            view.research.known.push(new);
+        }
+    }
+}
+
 pub fn research_queue(orders: &[Order]) -> Option<Vec<TechId>> {
     orders.iter().find_map(|o| match o {
         Order::SetResearchQueue { techs } => Some(techs.clone()),
@@ -191,6 +201,7 @@ impl ViewBuilder {
             resource: None,
             improvement: None,
             road: 0,
+            river: 0,
             blocked: false,
         };
         let players: Vec<PlayerPublic> = [(0u8, 0u8), (1, 0), (2, 2), (3, 3)]
@@ -203,7 +214,6 @@ impl ViewBuilder {
                 is_human: false,
                 difficulty: AiDifficulty::Normal,
                 search: false,
-                experimental: false,
                 alive: true,
                 vp: 0,
                 vp_sources: Vec::new(),
@@ -234,6 +244,7 @@ impl ViewBuilder {
             view: PlayerView {
                 added_city_upkeep: 0,
                 army_breakdown: Vec::new(),
+                replay_terrain: Vec::new(),
                 rule_experiments: legatum_core::experiments::RuleExperiments::default(),
                 ai_alliances: false,
                 // Existing tactical fixtures explicitly model the legacy all-war rules.
@@ -256,6 +267,8 @@ impl ViewBuilder {
                     deals: false,
                     open_borders: Default::default(),
                     gpt_deals: Vec::new(),
+                    resource_deals: Vec::new(),
+                    spare_supply: Default::default(),
                 }
                 .into(),
                 turn: 20,
@@ -511,6 +524,8 @@ impl ViewBuilder {
             level: 0,
             xp: None,
             xp_next: None,
+            promotions: Vec::new(),
+            promotion_choices: None,
             occupation_lock: None,
             upgrade_cost: None,
             pillage: None,
@@ -562,6 +577,7 @@ impl ViewBuilder {
         let is_capital = !self.view.cities.iter().any(|c| c.owner == owner);
         self.view.cities.push(CityView {
             walls_level: 0,
+            walls_upgrades: 0,
             walls_hp: 0,
             walls_max_hp: 0,
             citadel: false,
@@ -741,6 +757,8 @@ impl ViewBuilder {
             heal_blocked: false,
             attacked_last_turn: false,
             walls_blocked: false,
+            walls_repair_in: None,
+            walls_repair_blocked: false,
             population_unlocks: Vec::new(),
         }
     }
@@ -910,6 +928,14 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
                 assert!(
                     u.siege_offer.as_ref().is_some_and(|o| o.blocker.is_none()),
                     "Siege not available"
+                );
+                assert!(acted.insert(*unit), "two unit orders for {unit:?}");
+            }
+            Order::PromoteUnit { unit, perk } => {
+                let u = own_unit(*unit);
+                assert!(
+                    u.promotion_choices.is_some_and(|c| c.contains(perk)),
+                    "promotion {perk:?} not available for {unit:?}"
                 );
                 assert!(acted.insert(*unit), "two unit orders for {unit:?}");
             }

@@ -297,8 +297,8 @@ fn cumulative_damage_preserves_survivable_garrisons_and_wound_immunity() {
             .build();
         view.players[ENEMY.0 as usize].faction = Faction::Mongols;
         view.units[0].fortify = 3;
-        // Three attacks can breach the city at the top of the roll range.
-        view.cities[0].hp = 190;
+        // Three attacks can breach the city; two cannot.
+        view.cities[0].hp = 160;
         for (id, pos) in [
             (50, ENEMY_POS),
             (51, Hex::new(10, 6)),
@@ -327,7 +327,7 @@ fn enemy_iteration_order_cannot_hide_lethal_ranged_then_melee_damage() {
 
     let mut view = ViewBuilder::new(24, 16)
         .city(1, ME, CITY, 2)
-        .unit_hp(1, ME, UnitKind::Spearman, CITY, 60)
+        .unit_hp(1, ME, UnitKind::Spearman, CITY, 51)
         .unit(50, ENEMY, UnitKind::Scout, Hex::new(10, 8))
         .unit(51, ENEMY, UnitKind::Archer, Hex::new(8, 10))
         .build();
@@ -348,13 +348,13 @@ fn enemy_iteration_order_cannot_hide_lethal_ranged_then_melee_damage() {
                 defender.level,
             )
             .total;
-            damage + combat::damage(attack, defense, combat::ROLL_MAX)
+            damage + combat::damage(attack, defense, combat::ROLL_MIN)
         })
     };
     // Ranged fire happens before movement. Following unit IDs instead misses the
     // lethal order by one HP because the engine rounds both damage and wounds.
-    assert_eq!(damage_after([scout, archer]), 59);
-    assert_eq!(damage_after([archer, scout]), 60);
+    assert_eq!(damage_after([scout, archer]), 50);
+    assert_eq!(damage_after([archer, scout]), 51);
     field_retreats_but_garrison_holds(&view, &defender);
     view.units.reverse();
     field_retreats_but_garrison_holds(&view, &defender);
@@ -517,6 +517,7 @@ fn rome_founds_at_once_with_a_spare_veteran_on_a_safe_site() {
         .unit(2, ME, UnitKind::Spearman, Hex::new(6, 8))
         .gold(0)
         .build();
+    view.diplomacy.legacy = false;
     view.units[0].level = 1;
     let mut p = planner(&view);
     p.difficulty = AiDifficulty::Hard;
@@ -677,8 +678,8 @@ fn rome_finishes_a_siege_its_first_promotions_were_earned_in() {
 #[test]
 fn rome_hunts_promotions_only_near_home() {
     let city = Hex::new(3, 8);
-    let recruit = Hex::new(8, 8);
-    let camp = Hex::new(17, 8);
+    let recruit = Hex::new(11, 8);
+    let camp = Hex::new(20, 8);
     let mut view = ViewBuilder::new(28, 16)
         .faction(Faction::Rome)
         .city(1, ME, city, 3)
@@ -698,7 +699,7 @@ fn rome_hunts_promotions_only_near_home() {
             _ => false,
         })
     };
-    // The camp is 9 hexes from the recruit and 14 from home: beyond an 8-hex hunt.
+    // The camp is 9 hexes from the recruit and 17 from home: beyond the 14-hex peacetime fallback.
     let mut p = rome_planner(&view);
     p.plan_military();
     assert!(!toward_camp(&p.orders), "{:?}", p.orders);

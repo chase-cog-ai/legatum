@@ -27,11 +27,16 @@ pub enum Order {
         /// other team to pay its absolute value. At most 999 either way. Omitted when 0.
         #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
         gold: i32,
-        /// Deals (`GameSetup::deals`): Gold per turn paid for `GPT_DEAL_TURNS` (10) turns after
+        /// Deals (`GameSetup::deals`): Gold per turn paid for `GPT_DEAL_TURNS` (30) turns after
         /// the treaty takes effect. Positive: proposer pays recipient; negative: proposer demands
         /// from recipient. Omitted when 0.
         #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
         gold_per_turn: i32,
+        /// Deals (`GameSetup::deals`): strategic resource supply leased for `RESOURCE_DEAL_TURNS`
+        /// (30) turns after the deal takes effect. Positive: proposer supplies recipient; negative:
+        /// recipient supplies proposer. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resources: Vec<crate::diplomacy::ResourceTerm>,
     },
     /// Join (`join`) or leave the coalition pact against `against`, the race panel's coalition
     /// target (rules 97, `diplomacy::pact`). Takes effect at the turn boundary; one per turn.
@@ -171,6 +176,13 @@ pub enum Order {
     /// turn.
     UpgradeSiege {
         unit: UnitId,
+    },
+    /// Choose one of the two A/B veteran specializations for a ground combat unit that has
+    /// reached an unpicked promotion tier (1..=3). Free action (does not consume the unit's
+    /// turn), heals +20 HP (capped at 100), and persists across upgrades (`rules::promotion`).
+    PromoteUnit {
+        unit: UnitId,
+        perk: VeteranPerk,
     },
     /// Land military unit (not Scout, not occupation-locked) pillages an at-War empire's
     /// improved, non-pillaged resource tile (non-city-centre). Clears fortify; resolves after

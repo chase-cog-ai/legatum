@@ -631,14 +631,20 @@ fn yields_base<const FULL: bool>(
         }
     }
 
-    let center_terrain = state
-        .map
-        .get(city.pos)
+    let center_tile = state.map.get(city.pos);
+    let center_terrain = center_tile
         .map(|t| data::terrain_yields(owner.faction, t.terrain))
         .unwrap_or(Yields::ZERO);
     y.add("City center", CITY_CENTER_YIELDS + center_terrain);
+    if center_tile.is_some_and(crate::state::Tile::has_river) {
+        y.add(
+            "Fresh water (river)",
+            Yields::new(crate::rivers::RIVER_CITY_FOOD, 0, 0, 0),
+        );
+    }
 
     let mut tiles = Yields::ZERO;
+    let mut river_food = 0;
     let mut resources = Yields::ZERO;
     let mut improvements = Yields::ZERO;
     let mut names = Vec::new();
@@ -688,14 +694,13 @@ fn yields_base<const FULL: bool>(
         }
     }
     for h in &y.y.worked {
-        tiles += state
-            .map
-            .get(*h)
-            .filter(|t| t.landmark.is_none())
-            .map(|t| data::terrain_yields(owner.faction, t.terrain))
-            .unwrap_or(Yields::ZERO);
+        if let Some(t) = state.map.get(*h).filter(|t| t.landmark.is_none()) {
+            tiles += data::terrain_yields(owner.faction, t.terrain);
+            river_food += crate::resources::tile_river_yields(t).food;
+        }
     }
     y.add("Worked tiles", tiles);
+    y.add("River tiles", Yields::new(river_food, 0, 0, 0));
     y.add(|| format!("Resources: {}", names.join(", ")), resources);
     y.add(
         || format!("Improvements: {}", imp_names.join(", ")),
@@ -788,14 +793,14 @@ fn yields_base<const FULL: bool>(
     if knows(TechId::CropRotation) && data::has_building(&city.buildings, BuildingKind::Granary) {
         y.add("Crop Rotation: Granary", Yields::new(1, 0, 0, 0));
     }
-    if knows(TechId::Machinery) && data::has_building(&city.buildings, BuildingKind::Workshop) {
-        y.add("Machinery: Workshop", Yields::new(0, 1, 0, 0));
+    if knows(TechId::Guilds) && data::has_building(&city.buildings, BuildingKind::Workshop) {
+        y.add("Guilds: Workshop", Yields::new(0, 1, 0, 0));
     }
-    if knows(TechId::ReplaceableParts)
+    if knows(TechId::AssemblyLine)
         && data::has_building(&city.buildings, BuildingKind::Factory)
         && crate::resources::idle_tier(owner, city.id, BuildingKind::Factory).is_none()
     {
-        y.add("Replaceable Parts: Factory", Yields::new(0, 2, 0, 0));
+        y.add("Assembly Line: Factory", Yields::new(0, 2, 0, 0));
     }
     if knows(TechId::PrintingPress) && data::has_building(&city.buildings, BuildingKind::Market) {
         y.add("Printing Press: Market", Yields::new(0, 0, 1, 0));
@@ -1547,7 +1552,7 @@ pub fn city_production_cost(state: &GameState, city: &City, item: ProductionItem
                     building: BuildingKind::UpgradeWalls,
                 })
             {
-                data::upgrade_walls_cost(city.wall_tier())
+                data::upgrade_walls_cost(city.walls_upgrades)
             } else {
                 production_cost(state, city.owner, item)
             }
@@ -1651,7 +1656,7 @@ pub fn buy_quote(state: &GameState, city: &City, item: ProductionItem) -> Option
         ProductionItem::Building {
             building: BuildingKind::UpgradeWalls,
         } => {
-            let cost = data::upgrade_walls_cost(city.wall_tier());
+            let cost = data::upgrade_walls_cost(city.walls_upgrades);
             (cost, cost)
         }
         ProductionItem::Unit { unit } => (
@@ -2270,23 +2275,18 @@ pub(crate) fn production_check_at_era<R: Reason>(
             let level = city.wall_tier();
             if level == 0 {
                 Some(R::word(|| "Build Walls first.".into()))
-            } else if city.walls_damage > 0 && (level >= data::MAX_WALL_TIER || level > era) {
-                // At the cap, a damaged bar is repaired instead (Repair Walls).
-                None
-            } else if level >= data::MAX_WALL_TIER {
-                Some(R::word(|| {
-                    format!(
-                        "Walls are at level {}, the top level.",
-                        data::wall_level_label(level)
-                    )
-                }))
-            } else if level > era {
-                Some(R::word(|| {
-                    format!(
-                        "Walls are at level {}, the most you can have until you reach the next era.",
-                        data::wall_level_label(level)
-                    )
-                }))
+            } else if city.walls_upgrades >= data::MAX_WALL_UPGRADES {
+                if city.walls_damage > 0 {
+                    // At the cap, a damaged bar is repaired instead (Repair Walls).
+                    None
+                } else {
+                    Some(R::word(|| {
+                        format!(
+                            "Walls are at maximum fortification (+{}%).",
+                            data::WALL_UPGRADE_BONUS_PERCENT * i32::from(data::MAX_WALL_UPGRADES)
+                        )
+                    }))
+                }
             } else {
                 None
             }
@@ -2383,6 +2383,7 @@ mod tests {
             last_purchase_turn: None,
             buildings: Default::default(),
             walls_level: 0,
+            walls_upgrades: 0,
             walls_damage: 0,
             hp: CITY_HP,
             grown_tiles: Vec::new(),

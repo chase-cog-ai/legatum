@@ -36,6 +36,15 @@ export type UnitKind =
   | 'MechanisedInfantry' | 'MainBattleTank' | 'RocketArtillery' | 'JetFighter' | 'JetBomber';
 /** A military unit's class (core `UnitClass`): melee beats mounted, ranged beats melee, mounted beats ranged. */
 export type UnitClass = 'Melee' | 'Ranged' | 'Mounted' | 'Air';
+export type VeteranPerk =
+  | 'Bulwark' | 'Shock' | 'HoldTheLine' | 'Breacher' | 'Stalwart' | 'Vanguard'
+  | 'Volley' | 'Siegecraft' | 'Overwatch' | 'Deadeye' | 'FieldBattery' | 'Bombardment'
+  | 'Charge' | 'Raider' | 'HeavyArmour' | 'Breakthrough' | 'Pursuit' | 'Outflank';
+
+export interface PendingPromotion {
+  unit: UnitId;
+  perk: VeteranPerk;
+}
 export type AttackMode = 'Melee' | 'Ranged';
 /** Core `forecast::AlongsideAttack`: another of your units already ordered to attack the same tile this turn. */
 export interface AlongsideAttack { unit: number; mode: AttackMode }
@@ -76,6 +85,46 @@ export interface CityAssaultForecast {
   /** A melee attack is among the pooled ones. */
   can_capture: boolean;
 }
+export type CombinedAttackKind = 'Air' | 'Ranged' | 'Melee';
+export interface CombinedAttackInput {
+  unit: number;
+  kind: CombinedAttackKind;
+  /** Confirmed movement waypoints for a queued MoveUnitPath melee order. */
+  path?: Hex[];
+}
+export interface CombinedAttacker {
+  unit: number;
+  kind: UnitKind;
+  attack_kind: CombinedAttackKind;
+  hp: number;
+  damage_to_defender: number;
+  damage_to_attacker: number;
+  damage_before_contact?: number;
+  killed_before_contact?: boolean;
+  skipped_after_lethal_volley?: boolean;
+}
+export interface CombinedCityFire {
+  city: number;
+  city_name: string;
+  damage: number;
+}
+/** Wave-based combined forecast against a visible hostile field unit (core `forecast_combined_attack`). */
+export interface CombinedUnitForecast {
+  defender: number;
+  defender_owner: number;
+  defender_kind: UnitKind;
+  defender_hp: number;
+  hp_after_ranged: number;
+  hp_after: number;
+  ranged_damage: number;
+  city_fire_damage: number;
+  melee_damage: number;
+  killed_in_ranged: boolean;
+  killed: boolean;
+  total_reply: number;
+  attacks: CombinedAttacker[];
+  city_fire?: CombinedCityFire[];
+}
 export type BuildingKind =
   | 'RiceStorehouse'
   | 'Granary'
@@ -107,21 +156,24 @@ export type BuildingKind =
   | 'WallsOfConstantinople'
   | 'BletchleyPark'
   | 'KennedySpaceCenter';
-/** Declaration order is research order: five per era, nine eras (core `eras::TECHS`). `Cannonry` is the
+/** Declaration order is research order: five or six per era, nine eras (core `eras::TECHS`). `Cannonry` is the
  * Industrial-era "Ballistics". */
 export type TechId =
   | 'Irrigation'
   | 'BronzeWorking'
   | 'Masonry'
+  | 'Sailing'
   | 'Currency'
   | 'Writing'
   | 'Mathematics'
   | 'Engineering'
   | 'IronWorking'
+  | 'Horsemanship'
   | 'CodeOfLaws'
   | 'Philosophy'
   | 'Feudalism'
   | 'Machinery'
+  | 'Guilds'
   | 'Chivalry'
   | 'Education'
   | 'CropRotation'
@@ -134,10 +186,12 @@ export type TechId =
   | 'MilitaryScience'
   | 'Cannonry'
   | 'Industrialization'
+  | 'SteamPower'
   | 'Railways'
   | 'ReplaceableParts'
   | 'Combustion'
   | 'Steel'
+  | 'AssemblyLine'
   | 'Flight'
   | 'Electricity'
   | 'MassMobilisation'
@@ -166,7 +220,7 @@ export type ProductionItem =
   | { kind: 'Improvement'; improvement: ImprovementKind; tile: Hex };
 
 /** A tile improvement (core `ImprovementKind`); it upgrades by itself with technology. */
-export type ImprovementKind = 'Farm' | 'Pasture' | 'Quarry' | 'Mine' | 'LumberMill' | 'Aquaculture' | 'SaltpetreWorks' | 'OilWell' | 'QuartzMine';
+export type ImprovementKind = 'Farm' | 'Pasture' | 'Quarry' | 'Mine' | 'LumberMill' | 'Aquaculture' | 'FishingBoats' | 'SaltpetreWorks' | 'OilWell' | 'QuartzMine';
 
 export interface Yields {
   food: number;
@@ -217,6 +271,8 @@ export interface TileView {
   improvement?: TileImprovement | null;
   /** The tile's road links (core `Tile::road`): bit d links to the neighbour in direction d, 64 marks a road tile. Public and always current on explored tiles. Absent = no road. */
   road?: number;
+  /** River edges along this tile's hex borders (core `Tile::river`): bit d marks a river along the edge shared with neighbour d. Public on explored tiles. Absent = no river. */
+  river?: number;
   /** Own non-city-centre tile occupied by an enemy military unit or barbarian camp: yields and strategic supply from this tile are 0 while occupied. */
   blocked?: boolean;
 }
@@ -251,7 +307,7 @@ export interface WonderPreview { tile: Hex; lost: Yields }
 
 // ---- resources.rs (G11) ----
 
-export type Resource = 'Wheat' | 'Cattle' | 'Stone' | 'Copper' | 'Iron' | 'Niter' | 'Coal' | 'Oil' | 'Silicon';
+export type Resource = 'Wheat' | 'Cattle' | 'Stone' | 'Copper' | 'Fish' | 'Iron' | 'Niter' | 'Coal' | 'Oil' | 'Silicon';
 export type ResourceClass = 'Bonus' | 'Strategic';
 
 /** One supplying deposit (core `resources::DepositView`). */
@@ -296,6 +352,8 @@ export type StandingOrder = 'Sleep' | 'Heal' | 'AutoFire';
 export type ExploreStopReason = 'Complete' | 'Threatened' | 'Damaged' | 'Blocked';
 
 /** Core `PursuitOutcome`: how an attack order on a unit ended this turn (it lasts one turn, G18). */
+/** The rule that settled two empires buying one tile on the same turn: closer city, larger, older, higher price, then a draw. */
+export type TileContestRule = 'Closer' | 'Larger' | 'Older' | 'PaidMore' | 'Draw';
 export type PursuitOutcome = 'Followed' | 'Attacked' | 'LostSight' | 'AwaitingWar' | 'OutOfReach';
 
 export interface UnitView {
@@ -326,6 +384,10 @@ export interface UnitView {
   xp?: number | null;
   /** Own military units only: cumulative XP for the next level; absent at the maximum level. */
   xp_next?: number | null;
+  /** Chosen A/B veteran specializations (public, like `level`). */
+  promotions?: VeteranPerk[];
+  /** Own ground combat units only: binary A/B specializations ready to pick via `PromoteUnit`. */
+  promotion_choices?: [VeteranPerk, VeteranPerk] | null;
   /** Own units only, occupation lock: the civ this unit is locked in its city against. */
   occupation_lock?: PlayerId | null;
   /** Gold to upgrade now, if possible. */
@@ -476,6 +538,10 @@ export interface CityDetail {
   attacked_last_turn?: boolean;
   /** Walls, Upgrade Walls and Repair Walls cannot finish or be bought now: the city is under attack (core `rules::cities::walls_work_blocked`). */
   walls_blocked?: boolean;
+  /** Quiet turns remaining before passive Walls repair starts (`0` when repairing at end of this turn, unless `walls_repair_blocked`). */
+  walls_repair_in?: number | null;
+  /** An at-war military unit stands next to a city with damaged standing regular Walls, pausing passive Walls repair. */
+  walls_repair_blocked?: boolean;
   /** Items this city makes only from a population (Settler at 2, upgrade buildings), reached or not. */
   population_unlocks?: PopulationUnlock[];
 }
@@ -522,6 +588,7 @@ export interface CityView {
   /** Viewer's team breached this city's Walls during the ongoing war (last observed). */
   walls_breached?: boolean;
   walls_level?: number;
+  walls_upgrades?: number;
   /** Last observed Walls bar and its full size at this level (core `combat::walls_hp`). Hits land on it before the city's HP; it never heals. */
   walls_hp?: number;
   walls_max_hp?: number;
@@ -558,8 +625,6 @@ export interface PlayerPublic {
   /** Public game setup; an omitted difficulty means Normal in older views. */
   difficulty?: AiDifficulty;
   search?: boolean;
-  /** Hard (experimental): the opt-in search AI. Omitted when false. */
-  experimental?: boolean;
   team: TeamId;
   is_human: boolean;
   alive: boolean;
@@ -809,7 +874,7 @@ export interface Relation {
   declarers: TeamId[];
 }
 /** `OpenBorders` exists only with deals on (core `GameSetup::deals`, rules 61). */
-export type TreatyKind = 'Peace' | 'Alliance' | 'OpenBorders';
+export type TreatyKind = 'Peace' | 'Alliance' | 'OpenBorders' | 'Trade';
 
 export interface DealSuggestion {
   acceptable: boolean;
@@ -819,6 +884,10 @@ export interface DealSuggestion {
   affordable: boolean;
   /** True when Easy's seeded inattention would drop the AI's response order this turn. */
   no_answer?: boolean;
+  /** True when this AI policy does not support live deal quoting. */
+  unavailable?: boolean;
+  /** Plain-language explanation when the AI refuses the deal for a public/mutual reason. */
+  reason?: string;
 }
 /** What `BreakTreaty` ends: `Security` an Alliance, `OpenBorders` Open Borders (deals). */
 export type Agreement = 'Security' | 'OpenBorders';
@@ -839,8 +908,10 @@ export interface PeaceProposal {
   relation_version: number;
   /** Deals: Gold that changes hands when the treaty takes effect. Positive: the proposer pays it; negative: the accepting empire pays its absolute value. Omitted when 0. */
   gold?: number;
-  /** Deals: Gold per turn paid for 10 turns after the treaty takes effect. Same sign convention as `gold`. Omitted when 0. */
+  /** Deals: Gold per turn paid for 30 turns after the treaty takes effect. Same sign convention as `gold`. Omitted when 0. */
   gold_per_turn?: number;
+  /** Deals: strategic resource supply leased for 30 turns after the deal takes effect. Positive: proposer supplies recipient; negative: recipient supplies proposer. Omitted when empty. */
+  resources?: ResourceTerm[];
   /** Peace only: the teams that have agreed so far, the proposer first. A Peace binds only its two named teams. */
   consents?: TeamId[];
   /** Views only: the teams whose answer is still awaited (never the proposer). */
@@ -848,11 +919,24 @@ export interface PeaceProposal {
   /** Views and Peace events only: the core's two named teams, including one that already agreed. */
   required_teams?: TeamId[];
 }
-/** An active 10-turn Gold-per-turn transfer from a signed diplomatic deal (core `diplomacy::ActiveGptDeal`). */
+/** One strategic resource supply lease term in a diplomatic offer (core `diplomacy::ResourceTerm`). */
+export interface ResourceTerm {
+  resource: Resource;
+  amount: number;
+}
+/** An active 30-turn Gold-per-turn transfer from a signed diplomatic deal (core `diplomacy::ActiveGptDeal`). */
 export interface ActiveGptDeal {
   from: PlayerId;
   to: PlayerId;
   gold_per_turn: number;
+  turns_left: number;
+}
+/** An active 30-turn strategic resource supply lease from a signed diplomatic deal (core `diplomacy::ActiveResourceDeal`). */
+export interface ActiveResourceDeal {
+  from: PlayerId;
+  to: PlayerId;
+  resource: Resource;
+  amount: number;
   turns_left: number;
 }
 /** A war that begins for `team` against `enemy` because Alliances make each side one. */
@@ -948,6 +1032,10 @@ export interface DiplomacyView {
   open_borders?: [TeamId, TeamId][];
   /** Active Gold-per-turn obligations involving this team. Omitted when none. */
   gpt_deals?: ActiveGptDeal[];
+  /** Active strategic resource supply leases involving this team. Omitted when none. */
+  resource_deals?: ActiveResourceDeal[];
+  /** Public spare strategic resource supply per met living empire (mutually revealed resources only). Omitted when empty. */
+  spare_supply?: Record<number, Partial<Record<Resource, number>>>;
   /** Deals are on in this game (core `GameSetup::deals`). Omitted when off. */
   deals?: boolean;
   actions: DiplomaticAction[];
@@ -1148,6 +1236,8 @@ export interface PlayerView {
   continued_after_victory?: boolean;
   /** The game's public record (core `history::GameHistory`), present only once the game is finished. */
   history?: GameHistory | null;
+  /** Full map terrain in row-major tile order for the post-game map replay (present only when finished). */
+  replay_terrain?: Terrain[];
 }
 
 // ---- buy_city.rs ----
@@ -1183,6 +1273,12 @@ export interface CapitalFallView {
 
 // ---- history.rs ----
 
+/** One city's lifecycle change on the map (core `history::CityHistoryEvent`), for the post-game map replay. */
+export type CityHistoryEvent =
+  | { kind: 'Founded'; turn: number; tile: number; owner: PlayerId; name: string; capital?: boolean }
+  | { kind: 'Transferred'; turn: number; tile: number; owner: PlayerId }
+  | { kind: 'Removed'; turn: number; tile: number };
+
 /** One record per empire per resolved turn plus the landmark events (core `history`). Entry i of a
  *  series describes the state after turn `first_turn + i`. Shown only after the game ends. */
 export interface GameHistory {
@@ -1190,6 +1286,10 @@ export interface GameHistory {
   /** Indexed by player id. */
   empires: EmpireHistory[];
   chronicle?: Chronicle[];
+  /** Per-turn `[tileIndex, newOwner]` ownership deltas, parallel to `empires[p].vp`. */
+  owner_deltas?: [number, PlayerId | null][][];
+  /** City foundings, captures/transfers, and razes in turn order. */
+  city_events?: CityHistoryEvent[];
 }
 
 export interface EmpireHistory {
@@ -1237,8 +1337,8 @@ export type Order =
   | { type: 'DeclareWar'; against: TeamId; breach?: boolean }
   /** Byzantium only, at War with `to`: pay the quoted price and begin an enforced Peace this turn. */
   | { type: 'BreakTreaty'; with: TeamId; agreement: Agreement }
-  /** `gold` / `gold_per_turn` (deals only): positive, the proposer pays; negative, the other team is asked to pay. Omitted when 0. */
-  | { type: 'ProposeTreaty'; to: TeamId; kind: TreatyKind; gold?: number; gold_per_turn?: number }
+  /** `gold` / `gold_per_turn` / `resources` (deals only): positive, the proposer pays/supplies; negative, the other team is asked to pay/supply. Omitted when 0/empty. */
+  | { type: 'ProposeTreaty'; to: TeamId; kind: TreatyKind; gold?: number; gold_per_turn?: number; resources?: ResourceTerm[] }
   | { type: 'RespondToProposal'; proposal: number; accept: boolean; explanation?: DecisionExplanation }
   | { type: 'WithdrawProposal'; proposal: number }
   | { type: 'SetAutomation'; unit: UnitId; automation: Automation | null; path?: Hex[]; stop_reason?: ExploreStopReason | null }
@@ -1272,6 +1372,8 @@ export type Order =
   | { type: 'BuyTile'; city: CityId; tile: Hex }
   /** Buy Siege for a land military unit in own territory: its attacks do full damage to enemy Walls up to its owner's Siege level, for good (core `rules::siege`). */
   | { type: 'UpgradeSiege'; unit: UnitId }
+  /** Choose one of the two A/B veteran specializations for a ground combat unit (core `Order::PromoteUnit`). */
+  | { type: 'PromoteUnit'; unit: UnitId; perk: VeteranPerk }
   /** Land military unit pillages an at-War empire's improved resource tile (core `Order::Pillage`). */
   | { type: 'Pillage'; unit: UnitId }
   | { type: 'Action'; action: GameAction }
@@ -1419,6 +1521,8 @@ export type Event =
   | { type: 'TileClaimed'; city: CityId; owner: PlayerId; tile: Hex }
   | { type: 'TileReleased'; city: CityId; owner: PlayerId; tile: Hex }
   | { type: 'TileBought'; city: CityId; owner: PlayerId; tile: Hex; gold: number }
+  /** A same-turn purchase of this tile lost to another empire's city, decided by `rule`; no Gold was spent. */
+  | { type: 'TileBuyLost'; city: CityId; owner: PlayerId; tile: Hex; winner: PlayerId; winner_city: CityId; rule: TileContestRule }
   | { type: 'CityLooted'; city: CityId; owner: PlayerId; at: Hex; gold: number; population_lost: number }
   | { type: 'TilePillaged'; raider: PlayerId; unit: UnitId; unit_kind: UnitKind; owner: PlayerId; city: CityId | null; at: Hex; improvement: ImprovementKind; gold: number; healed: number }
   | { type: 'TilesReassigned'; from: CityId; to: CityId; owner: PlayerId; tiles: Hex[] }
@@ -1470,6 +1574,7 @@ export type Event =
   /** The number of your buildings and units idle for lack of `resource` changed (0: supply covers every user again). */
   | { type: 'SupplyShortage'; player: PlayerId; resource: Resource; idle: number; supplied: number; used: number }
   | { type: 'UnitPromoted'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; level: number; at: Hex }
+  | { type: 'UnitSpecialized'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; perk: VeteranPerk; healed: number; at: Hex }
   | { type: 'SpartaKillHeal'; player: PlayerId; unit: UnitId; victim_owner: PlayerId; unit_kind: UnitKind; hp_healed: number }
   | { type: 'SpartaConquest'; city: CityId; player: PlayerId; units_healed: number }
   | { type: 'OrderFailed'; player: PlayerId; reason: string }
@@ -1570,8 +1675,6 @@ export interface PlayerSetup {
   difficulty?: AiDifficulty;
   /** Training (AI at Hard only): its battles are searched. Omitted when false. */
   search?: boolean;
-  /** Hard (experimental) (AI at Hard only): the opt-in search AI. Omitted when false. */
-  experimental?: boolean;
 }
 
 export interface GameSetup {

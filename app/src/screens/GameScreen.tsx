@@ -3,7 +3,7 @@ import { CelebrationProvider, MomentLane } from '../celebrate/MomentLane';
 import { PeopleIntro } from '../celebrate/PeopleIntro';
 import { lazy, memo, Suspense, useEffect, useState, type ComponentType } from 'react';
 import { warmDiplomacyArt, warmSmallArt, warmTechTreeArt } from '../artWarm';
-import { isEliminated, useGame } from '../store';
+import { isReadOnlyObserver, isSeatEliminated, seatSpectator, useGame } from '../store';
 import { MapCanvas } from '../map/MapCanvas';
 
 // Heavy non-initial dialogs stay out of the initial GameScreen chunk until first opened; once
@@ -39,7 +39,7 @@ const MemoDiplomacyPanel = lazyPanel(
 const MemoPeaceTalks = lazyPanel(
   () => useGame((s) => {
     const v = s.views?.[s.seat];
-    return !!s.diplomacyTakeover || (!!v && (v.diplomacy.proposals.length > 0 || (v.diplomacy.calls?.length ?? 0) > 0));
+    return !isReadOnlyObserver(s) && (!!s.diplomacyTakeover || (!!v && (v.diplomacy.proposals.length > 0 || (v.diplomacy.calls?.length ?? 0) > 0)));
   }),
   () => import('../celebrate/PeaceTalks').then((m) => ({ default: m.PeaceTalks })),
 );
@@ -50,7 +50,7 @@ const MemoObjectiveSheet = lazyPanel(
 const MemoGameOver = lazyPanel(
   () => useGame((s) => {
     const v = s.views?.[s.seat];
-    return !!v && (v.finished || isEliminated(v));
+    return !!v && (v.finished || isSeatEliminated(v, seatSpectator(s.spectator, s.seat, s.views?.length ?? 0)));
   }),
   () => import('../ui/GameOver').then((m) => ({ default: m.GameOver })),
 );
@@ -64,6 +64,7 @@ const MemoWhyCard = lazyPanel(
 );
 
 import { Minimap } from '../map/Minimap';
+import { usePhoneLayout } from '../ui/usePhoneLayout';
 import { PingControl } from '../ui/PingControl';
 import { TopBar } from '../ui/TopBar';
 import { VpTrack } from '../ui/VpTrack';
@@ -76,6 +77,7 @@ import { DeclareWarPrompt } from '../ui/DeclareWarPrompt';
 import { GoalActionDialog, useGoalActionKey } from '../ui/GoalActions';
 import { AgePayDialog } from '../ui/ageCard/AgePayDialog';
 import { FreeTechPicker, FreeTechsPrompt } from '../ui/FreeTechs';
+import { PromotionModal } from '../ui/PromotionModal';
 import { DecisionNotice } from '../ui/DecisionNotice';
 import { SaveNotice } from '../ui/SaveNotice';
 import { TurnFailureDialog } from '../ui/TurnFailureDialog';
@@ -115,15 +117,17 @@ const MemoTurnFailureDialog = memo(TurnFailureDialog);
 const MemoEraNotice = memo(EraNotice);
 const MemoPeopleIntro = memo(PeopleIntro);
 const MemoFreeTechsPrompt = memo(FreeTechsPrompt);
+const MemoPromotionModal = memo(PromotionModal);
 const MemoAdvisor = memo(Advisor);
 const MemoObserverBar = memo(ObserverBar);
 const MemoGameErrorToast = memo(GameErrorToast);
 
 const RightSidebar = memo(function RightSidebar() {
+  const phone = usePhoneLayout();
   return (
-    <aside className="right-sidebar paper-grain" aria-label="Empire sidebar">
-      <SeatBar race={<VpTrack />} />
-      <Minimap />
+    <aside className="right-sidebar" aria-label="Empire sidebar">
+      <SeatBar race={<VpTrack showGoal={!phone} />} />
+      {phone && <Minimap />}
       <PingControl />
     </aside>
   );
@@ -133,8 +137,8 @@ const SelectionDock = memo(function SelectionDock() {
   const views = useGame((s) => s.views);
   const seat = useGame((s) => s.seat);
   const selection = useGame((s) => s.selection);
-  if (!views) return null;
-  const view = views[seat];
+  const view = views?.[seat];
+  if (!view) return null;
   const unit = selection?.kind === 'unit' ? view.units.find((u) => u.id === selection.id) : null;
   const city = selection?.kind === 'city' ? view.cities.find((c) => c.id === selection.id) : null;
   const plane = selection?.kind === 'air' ? view.aircraft?.find((a) => a.id === selection.id) : null;
@@ -175,7 +179,8 @@ const BusyOverlay = memo(function BusyOverlay() {
 
 export function GameScreen() {
   const me = useGame((s) => s.views?.[s.seat]?.me ?? null);
-  const observerActive = useGame((s) => s.observer.active);
+  const observerActive = useGame(isReadOnlyObserver);
+  const observerCleanHud = useGame((s) => s.observer.active && s.observer.cleanHud);
   const conn = useGame((s) => (s.client?.kind === 'remote' ? s.net?.conn : null));
   const away = useGame((s) => awayLine(awayPlayers(s), 'until'));
   const credentialRejected = useGame((s) => s.client?.kind === 'remote' && s.net?.credentialRejected);
@@ -212,7 +217,7 @@ export function GameScreen() {
   if (me === null) return null;
 
   return (
-    <CelebrationProvider><div className="game" style={{ ['--seat' as string]: playerColor(me) }}>
+    <CelebrationProvider><div className={`game${observerCleanHud ? ' observer-clean-hud' : ''}`} style={{ ['--seat' as string]: playerColor(me) }}>
       <MemoMapCanvas />
       <div className="seat-frame" />
       <MemoTopBar />
@@ -237,6 +242,7 @@ export function GameScreen() {
       {!observerActive && <MemoAlarmScreen />}
       {!observerActive && <MemoPeopleIntro />}
       {!observerActive && <MemoFreeTechsPrompt />}
+      {!observerActive && <MemoPromotionModal />}
       {!observerActive && <MemoAdvisor />}
       <MemoObserverBar />
       {!observerActive && <MemoWhyCard />}

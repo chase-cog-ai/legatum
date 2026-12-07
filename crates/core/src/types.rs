@@ -314,6 +314,33 @@ pub enum UnitClass {
     Air,
 }
 
+/// Binary A/B veteran specialization chosen at tiers 1, 2 and 3 (`rules::promotion`).
+/// Persists across unit upgrades within the same combat class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum VeteranPerk {
+    // Melee (Tier 1: Bulwark vs Shock, Tier 2: HoldTheLine vs Breacher, Tier 3: Stalwart vs Vanguard)
+    Bulwark,
+    Shock,
+    HoldTheLine,
+    Breacher,
+    Stalwart,
+    Vanguard,
+    // Ranged (Tier 1: Volley vs Siegecraft, Tier 2: Overwatch vs Deadeye, Tier 3: FieldBattery vs Bombardment)
+    Volley,
+    Siegecraft,
+    Overwatch,
+    Deadeye,
+    FieldBattery,
+    Bombardment,
+    // Mounted (Tier 1: Charge vs Raider, Tier 2: HeavyArmour vs Breakthrough, Tier 3: Pursuit vs Outflank)
+    Charge,
+    Raider,
+    HeavyArmour,
+    Breakthrough,
+    Pursuit,
+    Outflank,
+}
+
 /// Where an empire directs Science after its last technology.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScienceConversion {
@@ -447,7 +474,7 @@ impl BuildingKind {
     ];
 }
 
-/// A technology. Declaration order is research order: five per era, nine eras
+/// A technology. Declaration order is research order: five or six per era, nine eras
 /// (`crate::eras`). Add a Future-era technology by following the note in `crate::eras`.
 ///
 /// Saves written before the era overhaul name the old technologies; they load as the nearest new
@@ -457,15 +484,18 @@ pub enum TechId {
     Irrigation,
     BronzeWorking,
     Masonry,
+    Sailing,
     Currency,
     Writing,
     Mathematics,
     Engineering,
     IronWorking,
+    Horsemanship,
     CodeOfLaws,
     Philosophy,
     Feudalism,
     Machinery,
+    Guilds,
     Chivalry,
     Education,
     CropRotation,
@@ -480,10 +510,12 @@ pub enum TechId {
     /// the identifier differs to keep old saves unambiguous.
     Cannonry,
     Industrialization,
+    SteamPower,
     Railways,
     ReplaceableParts,
     Combustion,
     Steel,
+    AssemblyLine,
     Flight,
     Electricity,
     MassMobilisation,
@@ -504,19 +536,22 @@ pub enum TechId {
 }
 
 impl TechId {
-    pub const ALL: [TechId; 45] = [
+    pub const ALL: [TechId; 50] = [
         TechId::Irrigation,
         TechId::BronzeWorking,
         TechId::Masonry,
+        TechId::Sailing,
         TechId::Currency,
         TechId::Writing,
         TechId::Mathematics,
         TechId::Engineering,
         TechId::IronWorking,
+        TechId::Horsemanship,
         TechId::CodeOfLaws,
         TechId::Philosophy,
         TechId::Feudalism,
         TechId::Machinery,
+        TechId::Guilds,
         TechId::Chivalry,
         TechId::Education,
         TechId::CropRotation,
@@ -529,10 +564,12 @@ impl TechId {
         TechId::MilitaryScience,
         TechId::Cannonry,
         TechId::Industrialization,
+        TechId::SteamPower,
         TechId::Railways,
         TechId::ReplaceableParts,
         TechId::Combustion,
         TechId::Steel,
+        TechId::AssemblyLine,
         TechId::Flight,
         TechId::Electricity,
         TechId::MassMobilisation,
@@ -559,15 +596,18 @@ impl TechId {
             "Irrigation" => TechId::Irrigation,
             "BronzeWorking" => TechId::BronzeWorking,
             "Masonry" => TechId::Masonry,
+            "Sailing" => TechId::Sailing,
             "Currency" => TechId::Currency,
             "Writing" => TechId::Writing,
             "Mathematics" => TechId::Mathematics,
             "Engineering" => TechId::Engineering,
             "IronWorking" => TechId::IronWorking,
+            "Horsemanship" => TechId::Horsemanship,
             "CodeOfLaws" => TechId::CodeOfLaws,
             "Philosophy" => TechId::Philosophy,
             "Feudalism" => TechId::Feudalism,
             "Machinery" => TechId::Machinery,
+            "Guilds" => TechId::Guilds,
             "Chivalry" => TechId::Chivalry,
             "Education" => TechId::Education,
             "CropRotation" => TechId::CropRotation,
@@ -581,10 +621,12 @@ impl TechId {
             "Cannonry" => TechId::Cannonry,
             "Ballistics" => TechId::Feudalism,
             "Industrialization" => TechId::Industrialization,
+            "SteamPower" => TechId::SteamPower,
             "Railways" => TechId::Railways,
             "ReplaceableParts" => TechId::ReplaceableParts,
             "Combustion" => TechId::Combustion,
             "Steel" => TechId::Steel,
+            "AssemblyLine" => TechId::AssemblyLine,
             "Flight" => TechId::Flight,
             "Electricity" => TechId::Electricity,
             "MassMobilisation" => TechId::MassMobilisation,
@@ -691,6 +733,9 @@ pub enum ImprovementKind {
     /// Silicon's improvement (Future era resource).
     #[serde(alias = "LithiumMine")]
     QuartzMine,
+    /// Fish's improvement (turn 1, 30 Production; upgrades to Aquaculture at Green Revolution).
+    /// Appended last so existing `ImprovementKind as u64` AI production tie-break IDs stay stable.
+    FishingBoats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -142,6 +142,14 @@ impl Planner<'_> {
             .copied()
             .filter(|u| u.military && u.kind != UnitKind::Scout)
             .collect();
+        // Veteran promotions are free actions (do not consume the unit's turn): claim every
+        // available specialization immediately so the unit still moves/attacks this turn.
+        for u in &army {
+            if let Some(choices) = u.promotion_choices {
+                let perk = Self::choose_veteran_perk(u, choices);
+                self.orders.push(Order::PromoteUnit { unit: u.id, perk });
+            }
+        }
         // Gene `operations`: a committed operation orders its roster before any other pass.
         self.pass("execute_operation");
         self.execute_operation();
@@ -151,7 +159,7 @@ impl Planner<'_> {
         self.pass("gather_veterans");
         self.gather_veterans();
         self.pass("plan_primitive_escorts");
-        let primitive_escorts = if self.settler_safety() || self.rome_opening_active() {
+        let primitive_escorts = if self.rome_opening_active() {
             false
         } else {
             self.plan_primitive_escorts()
@@ -192,13 +200,10 @@ impl Planner<'_> {
         self.rome_drill_sieges(&army);
         // A Roman recruit adjacent to a favourable fight can earn its first
         // promotion now. Leave distant marches to the later field pass.
-        if self.faction == Faction::Rome && (!self.rome_opening_active() || self.rome_drill()) {
+        if self.faction == Faction::Rome {
             self.pass("drill_nearby_recruits");
             self.drill_veterans(&army, false);
         }
-        // Gene `breach`: a city our shots can zero this turn is entered the same turn.
-        self.pass("breach_cities");
-        self.breach_cities(&army);
         self.pass("leave_strike_range");
         self.leave_strike_range(&army);
         self.pass("press_strike");
@@ -305,11 +310,7 @@ impl Planner<'_> {
         self.sparta_opening_search(&army);
         self.pass("avoid_free_damage");
         self.avoid_free_damage(&army);
-        if !primitive_escorts
-            && self.opening.is_some()
-            && !self.settler_safety()
-            && !self.rome_opening_active()
-        {
+        if !primitive_escorts && self.opening.is_some() && !self.rome_opening_active() {
             self.pass("plan_opening_escorts");
             self.plan_opening_escorts();
         }
@@ -1038,10 +1039,19 @@ impl Planner<'_> {
             if !seek {
                 continue;
             }
-            // Gene `roman_hunt_radius`: a planned campaign is Rome's surest promotion (city
-            // attacks and the capture pay XP) and needs the army together, so the hunt leaves
-            // these recruits to it.
-            if roman && hunt_radius > 0 && campaign_planned {
+            // Gene `roman_hunt_radius`: an active war or opening march needs the army together,
+            // so the hunt leaves recruits to it; only when no unwalled opening target exists
+            // (e.g. neighbours walled up early) and Rome has <=3 cities, farm nearby Barbarians.
+            let at_war_rival = v
+                .players
+                .iter()
+                .any(|p| p.id != v.me && p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id));
+            let has_open_target = self.rome_opening_city().is_some_and(|c| !c.walls);
+            if roman
+                && hunt_radius > 0
+                && campaign_planned
+                && (at_war_rival || self.ctx.own_cities.len() > 3 || has_open_target)
+            {
                 continue;
             }
             // A barbarian on the map makes the shared threat field nonempty. Rome still
@@ -1050,6 +1060,16 @@ impl Planner<'_> {
             if !quiet && (!roman || self.defending(u.pos)) {
                 continue;
             }
+            let effective_radius = if roman
+                && hunt_radius > 0
+                && !at_war_rival
+                && !has_open_target
+                && self.ctx.own_cities.len() <= 3
+            {
+                hunt_radius.max(14)
+            } else {
+                hunt_radius
+            };
             let prey = self
                 .ctx
                 .enemy_units
@@ -1067,8 +1087,10 @@ impl Planner<'_> {
                         .map(|c| c.pos),
                 )
                 .filter(|h| {
-                    u.pos.distance(*h) <= if roman { 10 } else { 8 }
-                        && (!roman || hunt_radius == 0 || home_distance(*h) <= hunt_radius)
+                    u.pos.distance(*h) <= if roman { 12 } else { 8 }
+                        && (!roman
+                            || effective_radius == 0
+                            || home_distance(*h) <= effective_radius)
                         && self.ctx.reachable(u.pos, *h)
                 })
                 .min_by_key(|h| (u.pos.distance(*h), *h));
@@ -2023,7 +2045,8 @@ impl Planner<'_> {
             return false;
         };
         !self.ctx.occupied[i]
-            && self.ctx.land_region[i].is_some_and(|r| self.ctx.region(u.pos) == Some(r))
+            && self.ctx.move_costs[i].is_some()
+            && self.ctx.reachable(u.pos, h)
             && !self.mil_dest.contains(&h)
     }
 
@@ -2046,6 +2069,65 @@ impl Planner<'_> {
             self.unit_order(u.id, Order::UpgradeUnit { unit: u.id });
         } else {
             self.unit_order(u.id, Order::SkipUnit { unit: u.id });
+        }
+    }
+
+    /// Deterministically pick between binary A/B veteran specializations based on unit role and HP.
+    pub(crate) fn choose_veteran_perk(
+        u: &UnitView,
+        choices: [legatum_core::VeteranPerk; 2],
+    ) -> legatum_core::VeteranPerk {
+        use legatum_core::VeteranPerk::*;
+        match choices {
+            // Melee: fortify/wounded units prefer defensive perks; healthy frontliners take Shock/Breacher/Vanguard.
+            [Bulwark, Shock] => {
+                if u.hp <= 70 || u.fortify > 0 {
+                    Bulwark
+                } else {
+                    Shock
+                }
+            }
+            [HoldTheLine, Breacher] => {
+                if u.hp <= 70 || u.fortify > 0 {
+                    HoldTheLine
+                } else {
+                    Breacher
+                }
+            }
+            [Stalwart, Vanguard] => {
+                if u.hp <= 70 {
+                    Stalwart
+                } else {
+                    Vanguard
+                }
+            }
+            // Ranged: Volley for field combat, Deadeye for finishing wounded targets, Bombardment for raw fire.
+            [Volley, Siegecraft] => {
+                if u.siege {
+                    Siegecraft
+                } else {
+                    Volley
+                }
+            }
+            [Overwatch, Deadeye] => {
+                if u.hp <= 60 {
+                    Overwatch
+                } else {
+                    Deadeye
+                }
+            }
+            [FieldBattery, Bombardment] => Bombardment,
+            // Mounted: Charge for combat punch, Breakthrough for cities, Outflank for all-around power.
+            [Charge, Raider] => Charge,
+            [HeavyArmour, Breakthrough] => {
+                if u.hp <= 70 {
+                    HeavyArmour
+                } else {
+                    Breakthrough
+                }
+            }
+            [Pursuit, Outflank] => Outflank,
+            [a, _] => a,
         }
     }
 

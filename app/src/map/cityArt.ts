@@ -11,9 +11,13 @@
 // era's; the Modern era (`contemporary`) has no sprites yet and falls back to the nearest finished era, the World War one.
 import type { CityView, PlayerView } from '../types';
 import { sitesOf } from './constructionSites';
+import { HEX_SIZE, neighborIndex } from './grid';
 import cityScaleData from './cityScale.json';
 
 export { wallTierOf } from '../data';
+
+/** World-unit width of a 512 px city-art canvas at scale 1.0. */
+export const CITY_WORLD = 92;
 
 export const CITY_ERAS = ['ancient', 'classical', 'medieval', 'renaissance', 'industrial', 'machine', 'modern', 'contemporary', 'future'] as const;
 export const CITY_TIERS = ['hamlet', 'town', 'city', 'metropolis'] as const;
@@ -142,28 +146,26 @@ export function isBuildingConstantinopleWalls(view: PlayerView, c: CityView): bo
     || (c.owner === view.me && c.detail?.producing?.kind === 'Building' && c.detail.producing.building === 'WallsOfConstantinople');
 }
 
-/** Shared wall ring / footings stem resolver used by both `TerrainCache` and moment animations (`cityRing`). */
-export function resolveWallRing(era: number, bastion: boolean, constantinople: boolean, building: boolean): string | null {
-  if (building) {
-    if (constantinople && (has('constantinople-walls-footings', 128) || has('constantinople-walls-footings', 512))) {
-      return 'constantinople-walls-footings';
-    }
-    return footingsStem(era, bastion);
-  }
-  if (constantinople && (has('constantinople-walls', 128) || has('constantinople-walls', 512))) {
-    return 'constantinople-walls';
-  }
-  return wallStem(era, bastion);
+/** Shared wall ring / footings stem resolver used by both the terrain cache and moment animations. */
+export function resolveWallRing(era: number, bastion: boolean, constantinople: boolean, building: boolean, tier?: CityTier): string | null {
+  const dedicated = 'constantinople-walls' + (building ? '-footings' : '');
+  const base = constantinople && (has(dedicated, 128) || has(dedicated, 512))
+    ? dedicated
+    : building ? footingsStem(era, bastion) : wallStem(era, bastion);
+  if (!base || !tier) return base;
+  const sized = `${base}-${tier}`;
+  return has(sized, 128) || has(sized, 512) ? sized : base;
 }
 
 /** The wall ring a city's town stands in on the map (finished Walls, else footings while Walls are built), as the terrain cache draws it. */
-export function cityRing(view: PlayerView, c: CityView): string | null {
+export function cityRing(view: PlayerView, c: CityView, tierOverride?: CityTier): string | null {
   const owner = view.players.find((p) => p.id === c.owner);
   const bastion = owner?.faction === 'Switzerland';
-  if (c.visible && c.walls) return resolveWallRing(ringEraOf(c.walls_level ?? 1), bastion, Boolean(c.constantinople_walls), false);
+  const tier = tierOverride ?? cityTier(c.population);
+  if (c.visible && c.walls) return resolveWallRing(ringEraOf(c.walls_level ?? 1), bastion, Boolean(c.constantinople_walls), false, tier);
   const wallSite = sitesOf(view).find((s) => s.walls && s.city === c.id);
   if (!wallSite) return null;
-  return resolveWallRing(ringEraOf(1), bastion, isBuildingConstantinopleWalls(view, c), true);
+  return resolveWallRing(ringEraOf(1), bastion, isBuildingConstantinopleWalls(view, c), true, tier);
 }
 
 /** Shared far-zoom mark for a tier (not era-specific). */
@@ -253,28 +255,210 @@ export function cityUrl(stem: string, size: 64 | 128 | 512 = 512): string | null
 export const CITY_CANVAS = 512;
 export const CITY_GROUND = { x0: 18, x1: 493, bottom: 454, middle: 335 };
 
+export type CitySprite = HTMLImageElement | HTMLCanvasElement;
+
+export function citySpriteWidth(sprite: CitySprite): number {
+  return 'naturalWidth' in sprite ? sprite.naturalWidth : sprite.width;
+}
+
+const projectedWalls = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
+
+/**
+ * Vertical ground-plane depth multipliers for sized wall rings whose painted oval is shallower than the settlement art
+ * (#1001, #1033). Each factor deepens the ring about the front ground edge (`CITY_GROUND.bottom`), keeping the gate,
+ * horizontal registration and town footprint fixed, while bringing the rear courtyard edge (`courtTop`) behind the
+ * settlement's roofs without opening a gap.
+ */
+export const WALL_RING_DEPTH: Readonly<Record<string, number>> = {
+  'ancient-walls-town': 1.22,
+  'ancient-walls-city': 1.32,
+  'ancient-walls-metropolis': 1.22,
+  'classical-walls-town': 1.28,
+  'classical-walls-city': 1.14,
+  'medieval-walls-town': 1.14,
+  'medieval-walls-city': 1.14,
+};
+
+export function wallRingDepth(stem: string): number {
+  return WALL_RING_DEPTH[stem] ?? 1;
+}
+
+/** Shallow painted wall rings get a shared depth projection about the front ground edge (#1001, #1033).
+ * Cache the projection at the decoded size so the wall halves, courtyard mask and moment effects agree.
+ */
+export function wallImage(stem: string, size: 64 | 128 | 512): CitySprite | null {
+  const image = cityImage(stem, size);
+  const depth = wallRingDepth(stem);
+  if (!image || depth === 1) return image;
+  const cached = projectedWalls.get(image);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return image;
+  const n = image.naturalWidth;
+  const projected = document.createElement('canvas');
+  projected.width = projected.height = n;
+  const g = projected.getContext('2d');
+  if (!g) return image;
+  const front = CITY_GROUND.bottom * n / CITY_CANVAS;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(image, 0, front * (1 - depth), n, n * depth);
+  projectedWalls.set(image, projected);
+  return projected;
+}
+
 /**
  * A walled town is drawn at this scale about its ground centre, so it stands inside the ring instead of under it: the
  * ring's back half is drawn first, then the town, then the front half (`WALL_CUT`). Every era's ring leaves this much room.
  */
 export const WALLED_TOWN_SCALE = 0.78;
-/** Keep the ring within 1.7 hex widths (unwalled metropolises are ~1.46); Cities keep full scale and Metropolises grow past them. */
-export const wallDrawScale = (townScale: number) => Math.min(1.22, townScale / WALLED_TOWN_SCALE);
+/**
+ * Every walled tier keeps its full architectural ("human doorway") scale (`townScale`), letting large walled
+ * metropolises sprawl further onto adjacent land hexes instead of shrinking their buildings inside a capped ring (#893).
+ */
+export const wallDrawScale = (townScale: number) => townScale / WALLED_TOWN_SCALE;
+
+const S3 = Math.sqrt(3) / 2;
+/** Unit direction vectors for hex edges 0..5 (E, SE, SW, W, NW, NE) in world coordinates (+x right, +y down). */
+const HEX_DIR_VEC: readonly [number, number][] = [
+  [1, 0],
+  [0.5, S3],
+  [-0.5, S3],
+  [-1, 0],
+  [-0.5, -S3],
+  [0.5, -S3],
+];
+
+/** Distance from a hex centre to each of its six flat edges (`HEX_W / 2`). */
+const HEX_APOTHEM = HEX_SIZE * S3;
+/** Maximum inland nudge (world units) for a sprawling city beside Water or Mountains. */
+const MAX_SPRAWL_SHIFT = 14;
+
+/** Hex edges 0..5 (E..NE) around `tileIdx` that cannot receive city sprawl (off-map, or explored water/Mountains). */
+export function blockedCityDirs(
+  tileIdx: number,
+  tiles: readonly { explored?: boolean; terrain?: string | null }[],
+  w: number,
+  h: number,
+): number[] {
+  const blocked: number[] = [];
+  if (tileIdx < 0 || !tiles.length) return blocked;
+  for (let e = 0; e < 6; e++) {
+    const nb = neighborIndex(tileIdx, e, w, h);
+    if (nb < 0) { blocked.push(e); continue; }
+    const nt = tiles[nb];
+    if (nt?.explored && (nt.terrain === 'Ocean' || nt.terrain === 'Coast' || nt.terrain === 'Mountains')) blocked.push(e);
+  }
+  return blocked;
+}
+
+/** Rendered placement of a city and its optional wall ring in world units about the city's hex centre. */
+export interface CityPlacement {
+  dx: number;
+  dy: number;
+  townScale: number;
+  ringScale: number;
+  /** Whether the footprint at `(dx, dy)` stays inside the hex edge of every blocked neighbour without shrinking. */
+  fits: boolean;
+  /** Displayed footprint tier when placed on a constrained coastal/island site (always at full one-world house scale). */
+  tier?: CityTier;
+}
+
+/**
+ * Shared rendered placement for a city at a fixed one-world architectural scale: `townScale` and `ringScale`
+ * are NEVER shrunk below the inland scale (`baseTownScale`, `wallDrawScale(baseTownScale)`). When blocked
+ * neighbours (`Coast`, `Ocean`, `Mountains`, or off-map) are present, the city nudges gently toward open land
+ * (up to `MAX_SPRAWL_SHIFT` world units) and reports `fits` so callers can step down to a smaller footprint tier
+ * (showing less city at the exact same house scale) rather than shrinking buildings or walls.
+ */
+export function cityPlacement(
+  baseTownScale: number,
+  hasRing: boolean,
+  blockedDirs: readonly number[],
+  cityWorld = CITY_WORLD,
+): CityPlacement {
+  const baseRingScale = wallDrawScale(baseTownScale);
+  if (blockedDirs.length === 0) {
+    return { dx: 0, dy: 0, townScale: baseTownScale, ringScale: baseRingScale, fits: true };
+  }
+  const footprintScale = hasRing ? baseRingScale : baseTownScale;
+  const k = cityWorld / CITY_CANVAS;
+  // Support ellipse of the 512 px city/ring canvas at scale 1.0: ground oval width and south/north painted extents
+  // (walled rings top out near y=125; unwalled city variants with spires/smokestacks reach y=40).
+  const rx = ((CITY_GROUND.x1 - CITY_GROUND.x0) / 2 + 1) * k;
+  const rySouth = (CITY_GROUND.bottom - CITY_GROUND.middle + 2) * k;
+  const ryNorth = (CITY_GROUND.middle - (hasRing ? 125 : 40)) * k;
+  const supportOf = (nx: number, ny: number) => Math.hypot(rx * nx, (ny >= 0 ? rySouth : ryNorth) * ny);
+
+  let vx = 0, vy = 0, maxOverhang = 0;
+  for (const e of blockedDirs) {
+    const d = HEX_DIR_VEC[e];
+    if (!d) continue;
+    vx -= d[0];
+    vy -= d[1];
+    const overhang = supportOf(d[0], d[1]) * footprintScale - HEX_APOTHEM;
+    if (overhang > maxOverhang) maxOverhang = overhang;
+  }
+  if (maxOverhang <= 0) {
+    return { dx: 0, dy: 0, townScale: baseTownScale, ringScale: baseRingScale, fits: true };
+  }
+  let dx = 0, dy = 0;
+  const len = Math.hypot(vx, vy);
+  if (len >= 1e-4) {
+    const shift = Math.min(MAX_SPRAWL_SHIFT, maxOverhang);
+    dx = (vx / len) * shift;
+    dy = (vy / len) * shift;
+  }
+  let fits = true;
+  for (const e of blockedDirs) {
+    const d = HEX_DIR_VEC[e];
+    if (!d) continue;
+    const avail = HEX_APOTHEM - (dx * d[0] + dy * d[1]);
+    const need = supportOf(d[0], d[1]) * footprintScale;
+    if (need > avail + 1e-6) { fits = false; break; }
+  }
+  return { dx, dy, townScale: baseTownScale, ringScale: baseRingScale, fits };
+}
+
+/**
+ * Pick the largest footprint tier (`<= tier`) that fits cleanly off blocked neighbours at 100% one-world house
+ * scale (never shrinking houses or walls). Inland cities always keep their full `tier`.
+ */
+export function placeCity(
+  era: number,
+  tier: CityTier,
+  hasRing: boolean,
+  blockedDirs: readonly number[],
+  cityId?: number,
+  cityWorld = CITY_WORLD,
+): CityPlacement & { tier: CityTier } {
+  const start = CITY_TIERS.indexOf(tier);
+  if (blockedDirs.length === 0 || start <= 0) {
+    const stem = cityStem(era, tier, cityId);
+    return { ...cityPlacement(cityDrawScale(stem), hasRing, blockedDirs, cityWorld), tier };
+  }
+  for (let i = start; i >= 0; i--) {
+    const candidate = CITY_TIERS[i];
+    const stem = cityStem(era, candidate, cityId);
+    const p = cityPlacement(cityDrawScale(stem), hasRing, blockedDirs, cityWorld);
+    if (p.fits || i === 0) return { ...p, tier: candidate };
+  }
+  const stem = cityStem(era, 'hamlet', cityId);
+  return { ...cityPlacement(cityDrawScale(stem), hasRing, blockedDirs, cityWorld), tier: 'hamlet' };
+}
 /** Where a wall ring is cut into back and front (canvas y): the ground oval's middle. */
 export const WALL_CUT = CITY_GROUND.middle;
 /**
  * Draws a city-art canvas (`img`, square) into the box at `x, y` sized `size`: whole, or the `back` or `front` part of a
  * wall ring cut at `WALL_CUT`. The back part keeps one spare source row, which the front part covers, so no seam shows.
  */
-export function drawCityCanvas(g: CanvasDrawImage, img: HTMLImageElement | HTMLCanvasElement, x: number, y: number, size: number, part: 'all' | 'back' | 'front' = 'all') {
+export function drawCityCanvas(g: CanvasDrawImage, img: CitySprite, x: number, y: number, size: number, part: 'all' | 'back' | 'front' = 'all') {
   if (part === 'all') { g.drawImage(img, x, y, size, size); return; }
-  const n = 'naturalHeight' in img ? img.naturalHeight : img.height, w = 'naturalWidth' in img ? img.naturalWidth : img.width;
+  const n = 'naturalHeight' in img ? img.naturalHeight : img.height, w = citySpriteWidth(img);
   const cut = Math.round(n * WALL_CUT / CITY_CANVAS);
   if (part === 'back') g.drawImage(img, 0, 0, w, cut + 1, x, y, size, size * (cut + 1) / n);
   else g.drawImage(img, 0, cut, w, n - cut, x, y + size * cut / n, size, size * (n - cut) / n);
 }
 
-const walled = new Map<string, HTMLCanvasElement | null>();
+const walled = new WeakMap<CitySprite, Map<HTMLImageElement, HTMLCanvasElement | null>>();
 
 /**
  * A town fitted into its wall ring, on a canvas in the ring's own frame (`ring`'s pixel size): the town at
@@ -282,13 +466,17 @@ const walled = new Map<string, HTMLCanvasElement | null>();
  * house stands on a rampart or bastion. Drawn between the ring's back and front halves. Null where there is no canvas
  * (tests), and the caller draws the scaled town unclipped.
  */
-export function walledTown(town: HTMLImageElement, ring: HTMLImageElement): HTMLCanvasElement | null {
-  const key = `${town.src}|${ring.src}|${ring.naturalWidth}`;
-  if (walled.has(key)) return walled.get(key)!;
+export function walledTown(town: HTMLImageElement, ring: CitySprite): HTMLCanvasElement | null {
+  let towns = walled.get(ring);
+  if (!towns) {
+    towns = new Map();
+    walled.set(ring, towns);
+  }
+  if (towns.has(town)) return towns.get(town)!;
   const mask = courtMask(ring);
   let out: HTMLCanvasElement | null = null;
   if (mask) {
-    const n = ring.naturalWidth;
+    const n = citySpriteWidth(ring);
     out = document.createElement('canvas');
     out.width = out.height = n;
     const g = out.getContext('2d');
@@ -302,7 +490,7 @@ export function walledTown(town: HTMLImageElement, ring: HTMLImageElement): HTML
       g.drawImage(mask, 0, 0);
     } else out = null;
   }
-  walled.set(key, out);
+  towns.set(town, out);
   return out;
 }
 
@@ -312,9 +500,9 @@ export function walledTown(town: HTMLImageElement, ring: HTMLImageElement): HTML
  * and towers rising over the far wall); and all of the front half, which the near wall covers anyway. Grown a little,
  * so roofs tuck under the wall's inner edge.
  */
-export function courtMask(ring: HTMLImageElement): HTMLCanvasElement | null {
+export function courtMask(ring: CitySprite): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  const n = ring.naturalWidth, k = n / CITY_CANVAS;
+  const n = citySpriteWidth(ring), k = n / CITY_CANVAS;
   const c = document.createElement('canvas');
   c.width = c.height = n;
   const g = c.getContext('2d', { willReadFrequently: true });

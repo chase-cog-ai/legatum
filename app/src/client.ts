@@ -5,12 +5,15 @@ import type {
   AlongsideAttack,
   BattleForecast,
   CityAssaultForecast,
+  CombinedAttackInput,
+  CombinedUnitForecast,
   DealSuggestion,
   Faction,
   GameSetup,
   Hex,
   Order,
   OrderError,
+  PendingPromotion,
   PlayerView,
   TreatyKind,
   TurnResult,
@@ -60,20 +63,29 @@ export interface GameClient {
   view(player: number): PlayerView;
   /** Omniscient view for AI-vs-AI observer mode (local WASM engine only). */
   observerView?(): PlayerView;
+  /** Omniscient view anchored on `player` (preserves `view.me` / `view.team`). */
+  observerViewFor?(player: number): PlayerView;
   hash?(): string;
   settlementSites?(view: PlayerView, unit: number, reserved: Hex[]): SettlementScore[];
   settlementSite?(view: PlayerView, unit: number, pos: Hex, reserved: Hex[]): SettlementSite | null;
   /** Why a hex is not a legal city site (core `site_blocker`), or null when it is one. */
   siteBlocker?(view: PlayerView, pos: Hex): SiteBlocker | null;
   validate(player: number, orders: Order[]): OrderError[];
-  forecast(player: number, unit: number, target: Hex, mode: AttackMode): BattleForecast | null;
+  forecast(player: number, unit: number, target: Hex, mode: AttackMode, pendingPromotions?: PendingPromotion[]): BattleForecast | null;
   /** The whole fight at an enemy city with your other queued attacks on it (core `forecast_city_assault`). */
-  assault?(player: number, unit: number, target: Hex, mode: AttackMode, alongside: AlongsideAttack[]): CityAssaultForecast | null;
+  assault?(player: number, unit: number, target: Hex, mode: AttackMode, alongside: AlongsideAttack[], pendingPromotions?: PendingPromotion[]): CityAssaultForecast | null;
+  /** Wave-based combined forecast against a visible hostile field unit (core `forecast_combined_attack`). */
+  combinedForecast?(player: number, target: Hex, attacks: CombinedAttackInput[], queueRevision?: number, departing?: number[], pendingPromotions?: PendingPromotion[]): CombinedUnitForecast | null;
   /**
    * Ask an AI player the exact Gold threshold at which it accepts a treaty offer from `from` that
-   * already carries `goldPerTurn` (10 turns; positive: `from` pays it; default none).
+   * already carries `goldPerTurn` (30 turns; positive: `from` pays it; default none).
    */
   suggestDealGold?(from: number, to: number, kind: TreatyKind, goldPerTurn?: number): DealSuggestion;
+  /**
+   * Ask an AI player the exact Gold threshold at which it accepts a treaty or standalone Trade
+   * offer from `from` carrying `goldPerTurn` and strategic `resources` (positive: `from` supplies).
+   */
+  suggestTradeGold?(from: number, to: number, kind: TreatyKind, goldPerTurn?: number, resources?: import('./types').ResourceTerm[]): DealSuggestion;
   /** The same quote asked of an online game's host (online games only; see `canQuoteDeals`). */
   requestDealGold?(from: number, to: number, kind: TreatyKind, goldPerTurn?: number): Promise<DealSuggestion>;
   /** Whether `requestDealGold` can be answered now (the host supports it and is connected). */

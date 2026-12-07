@@ -174,7 +174,7 @@ function pieceStats(item: ProductionItem, faction: Faction): PieceStat[] {
   const stats: PieceStat[] = [{ id: 'cost', ...costStat(faction, b.cost) }];
   for (const k of YIELD_KEYS) {
     const n = (b.yields as Partial<Yields>)[k];
-    if (n) stats.push({ id: k, yieldKey: k, value: n > 0 ? `+${n}` : `−${Math.abs(n)}`, label: k[0].toUpperCase() + k.slice(1) });
+    if (n) stats.push({ id: k, yieldKey: k, value: n > 0 ? `+${n}` : `−${Math.abs(n)}`, label: k.charAt(0).toUpperCase() + k.slice(1) });
   }
   if (b.cityStrength) stats.push({ id: 'cityStrength', icon: 'fortify', value: `+${b.cityStrength}`, label: 'city strength' });
   return stats;
@@ -209,44 +209,46 @@ export function PieceCard({
       <span className={`pc-icon${art ? ' painted' : ''}`}>
         {art ? <img src={art} alt="" width={256} height={256} draggable={false} /> : <Icon name={itemIcon(piece, faction)} size={40} />}
       </span>
-      <div className="pc-head">
-        <div className="pc-title">
-          <span className="pc-name">{name}</span>
-          <span className="pc-replaces">
-            {replacedIcon ? (
-              <>
-                <span className="pc-struck"><Icon name={replacedIcon} size={14} /></span>
-                replaces {replaces}
-              </>
-            ) : (
-              <>
-                <FactionSeal faction={faction} size={14} color="var(--accent)" />
-                only {factionName} can build it
-              </>
-            )}
-          </span>
+      <div className="pc-body">
+        <div className="pc-head">
+          <div className="pc-title">
+            <span className="pc-name">{name}</span>
+            <span className="pc-replaces">
+              {replacedIcon ? (
+                <>
+                  <span className="pc-struck"><Icon name={replacedIcon} size={14} /></span>
+                  replaces {replaces}
+                </>
+              ) : (
+                <>
+                  <FactionSeal faction={faction} size={14} color="var(--accent)" />
+                  only {factionName} can build it
+                </>
+              )}
+            </span>
+          </div>
+          <div className="pc-stats">
+            {stats.map((st) => {
+              const d = comparison?.diffs.find((x) => x.id === st.id);
+              return (
+                <span className={`pc-stat${d ? ` ${d.tone}` : ''}`} key={st.id} data-diff={d ? d.tone : undefined}>
+                  {st.yieldKey ? <YieldIcon k={st.yieldKey} size={15} /> : <Icon name={st.icon!} size={15} />}
+                  <b>{st.value}</b>
+                  {st.label && <small>{st.label}</small>}
+                  {d && (
+                    <span className="pc-diff">
+                      <small className="pc-was"> ({comparison!.against}: {diffWas(d)})</small>
+                      <ToneIcon tone={d.tone} size={10} />
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </div>
         </div>
-        <div className="pc-stats">
-          {stats.map((st) => {
-            const d = comparison?.diffs.find((x) => x.id === st.id);
-            return (
-              <span className={`pc-stat${d ? ` ${d.tone}` : ''}`} key={st.id} data-diff={d ? d.tone : undefined}>
-                {st.yieldKey ? <YieldIcon k={st.yieldKey} size={15} /> : <Icon name={st.icon!} size={15} />}
-                <b>{st.value}</b>
-                {st.label && <small>{st.label}</small>}
-                {d && (
-                  <span className="pc-diff">
-                    <small className="pc-was"> ({comparison!.against}: {diffWas(d)})</small>
-                    <ToneIcon tone={d.tone} size={10} />
-                  </span>
-                )}
-              </span>
-            );
-          })}
-        </div>
+        {comparison && <PieceVsNotes comparison={comparison} unpaired={unpaired} />}
+        {text && <p className="pc-text"><Amounts text={text} /></p>}
       </div>
-      {comparison && <PieceVsNotes comparison={comparison} unpaired={unpaired} />}
-      {text && <p className="pc-text"><Amounts text={text} /></p>}
     </div>
   );
 }

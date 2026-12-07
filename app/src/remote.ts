@@ -10,6 +10,8 @@ import type {
   AlongsideAttack,
   BattleForecast,
   CityAssaultForecast,
+  CombinedAttackInput,
+  CombinedUnitForecast,
   DealSuggestion,
   Event,
   Faction,
@@ -60,21 +62,25 @@ export type ClientMsg =
   | { type: 'ready'; game_id: string; turn: number; ready: boolean }
   | { type: 'forecast'; req_id: number; unit: number; target: Hex; mode: AttackMode }
   | { type: 'assault'; req_id: number; unit: number; target: Hex; mode: AttackMode; alongside: AlongsideAttack[] }
+  | { type: 'combined_forecast'; req_id: number; turn: number; queue_revision: number; target: Hex; attacks: CombinedAttackInput[]; departing?: number[] }
   /** "What would it take?": sent only when the host's welcome said `deal_quotes`. */
   | { type: 'deal_quote'; req_id: number; to: number; kind: TreatyKind; gold_per_turn?: number }
   | { type: 'ping' }
   /** Team map ping; sent only when the host's welcome said `map_pings`. */
-  | { type: 'map_ping'; hex: Hex };
+  | { type: 'map_ping'; hex: Hex }
+  /** Eliminated-team observer perspective switch (`null` = full map, `number` = empire fog view). */
+  | { type: 'observer_perspective'; perspective: number | null };
 
 export type ServerMsg =
   | { type: 'seat_token'; seat: number; game_id: string; token: string }
-  | { type: 'welcome'; seat: number; game_id: string; orders: Order[]; map_pings?: boolean; deal_quotes?: boolean; deal_quote_gpt?: boolean }
-  | { type: 'view'; view: PlayerView }
+  | { type: 'welcome'; seat: number; game_id: string; orders: Order[]; map_pings?: boolean; deal_quotes?: boolean; deal_quote_gpt?: boolean; observer_perspectives?: boolean; combined_forecast?: boolean }
+  | { type: 'view'; view: PlayerView; observer?: boolean; perspective?: number | null }
   | { type: 'seats'; seats: SeatStatus[]; turn_seconds_left?: number | null }
   | { type: 'validation'; errors: OrderError[] }
   | { type: 'turn'; turn: number; events: Event[]; hash: string; finished: boolean; winner: TeamId | null }
   | { type: 'forecast'; req_id: number; forecast: BattleForecast | null }
   | { type: 'assault'; req_id: number; assault: CityAssaultForecast | null }
+  | { type: 'combined_forecast'; req_id: number; turn: number; queue_revision: number; forecast: CombinedUnitForecast | null }
   | { type: 'deal_quote'; req_id: number; quote: DealSuggestion }
   | { type: 'error'; code?: string; message: string }
   | { type: 'pong' }
@@ -145,6 +151,11 @@ export function wsUrlFor(base: string): string {
   return `${base.replace(/^http/i, 'ws')}/ws`;
 }
 
+/** The room base URL for a socket URL; in-tab hosts use `/ws` and have no relay room. */
+export function roomOfWsUrl(url: string): string {
+  return url.replace(/\/ws$/, '').replace(/^ws/i, 'http');
+}
+
 /** Status and admin calls: the in-tab host's when hosting, else the network. */
 export const apiFetch: FetchLike = (input, init) => (localEndpoint ? localEndpoint.fetch(input, init) : fetch(input, init));
 
@@ -202,9 +213,14 @@ export const MSG_STILL_TOO_FAST = 'You are still sending too much, too fast. Wai
 
 export type ConnState = 'connecting' | 'open' | 'reconnecting' | 'closed' | 'taken';
 
+export interface RemoteViewMeta {
+  observer: boolean;
+  perspective: number | null;
+}
+
 export interface RemoteEvents {
   /** `resetOrders` also covers a game/turn change missed while disconnected, without a turn report. */
-  view(view: PlayerView, turn: TurnResult | null, resetOrders: boolean): void;
+  view(view: PlayerView, turn: TurnResult | null, resetOrders: boolean, meta?: RemoteViewMeta): void;
   seats(seats: SeatStatus[], secondsLeft?: number | null): void;
   validation(errors: OrderError[], orders?: Order[]): void;
   /** A forecast reply arrived (the cache changed). */
@@ -223,6 +239,8 @@ export interface RememberedSeat {
   name: string;
   gameId: string | null;
   token?: string;
+  /** The relay room base URL this credential belongs to; '' for this tab's own hosted game. */
+  room?: string;
   roomId?: string;
   autoJoin?: boolean;
 }
@@ -238,6 +256,11 @@ export function rememberedSeat(): RememberedSeat | null {
   }
 }
 
+export function rememberedSeatFor(room: string): RememberedSeat | null {
+  const saved = rememberedSeat();
+  return saved && (saved.room ?? '') === room ? saved : null;
+}
+
 export function rememberSeat(s: RememberedSeat | null) {
   try {
     if (s) globalThis.sessionStorage?.setItem(SEAT_KEY, JSON.stringify(s));
@@ -247,7 +270,7 @@ export function rememberSeat(s: RememberedSeat | null) {
   }
   // A game seat is also kept on this device, so a player whose computer restarted can take it back
   // from the game list without the host opening it. It is only offered, never joined automatically.
-  if (s?.token && !s.roomId && serverBase()) keepSeat({ room: serverBase(), seat: s.seat, name: s.name, token: s.token });
+  if (s?.token && !s.roomId && s.room) keepSeat({ room: s.room, seat: s.seat, name: s.name, token: s.token });
 }
 
 const KEPT_KEY = 'legatum.online.kept-seat';
@@ -310,6 +333,11 @@ export function defaultSocketFactory(url: string): SocketLike {
   return wrapRelaySocket(new WebSocket(url) as unknown as SocketLike);
 }
 
+/** The room the socket actually reaches; the default factory routes to this tab's host when present. */
+export function socketRoom(url: string, factory: SocketFactory): string {
+  return factory === defaultSocketFactory && hostingHere() ? '' : roomOfWsUrl(url);
+}
+
 const OPEN = 1;
 /** How long "What would it take?" waits for the host before giving up. */
 const DEAL_QUOTE_TIMEOUT_MS = 8000;
@@ -347,6 +375,9 @@ export class RemoteClient implements GameClient {
   private forecastReq = new Map<number, string>();
   private assaults = new Map<string, CityAssaultForecast | null>();
   private assaultReq = new Map<number, string>();
+  private combinedForecasts = new Map<string, CombinedUnitForecast | null>();
+  private combinedReq = new Map<number, { key: string; turn: number; queue_revision: number }>();
+  private combinedQueueRev = 0;
   private nextReq = 1;
   private attempts = 0;
   private stopped = false;
@@ -357,12 +388,19 @@ export class RemoteClient implements GameClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private listeners: Partial<RemoteEvents> = {};
+  private readonly room: string;
   /** The host said it relays map pings (hosts from before pings never say so). */
   private hostPings = false;
   /** The host said it answers "What would it take?" (`deal_quote`). */
   private hostDealQuotes = false;
   /** The host's quote counts an offer's Gold a turn (`deal_quote_gpt`). */
   private hostDealQuoteGpt = false;
+  /** The host supports `observer_perspective` for eliminated-team seats. */
+  private hostObserverPerspectives = false;
+  /** The host answers `combined_forecast` requests (omitted on older hosts). */
+  private hostCombinedForecast = false;
+  /** The host unlocked full-map observer mode for this seat on the latest `view`. */
+  private observerUnlocked = false;
   private dealQuotes = new Map<number, { resolve: (q: DealSuggestion) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(
@@ -380,7 +418,8 @@ export class RemoteClient implements GameClient {
   ) {
     this.seat = seat;
     this.name = name;
-    const saved = rememberedSeat();
+    this.room = socketRoom(this.url, this.factory);
+    const saved = rememberedSeatFor(this.room);
     if (saved?.seat === seat && !saved.roomId) this.token = saved.token ?? null;
   }
 
@@ -429,6 +468,16 @@ export class RemoteClient implements GameClient {
     return this.state === 'open' && this.send({ type: 'game_remove', seat });
   }
 
+  /** Whether this eliminated-team seat can ask the host to switch observer perspective now. */
+  canSwitchObserverPerspective(): boolean {
+    return this.state === 'open' && this.hostObserverPerspectives && this.observerUnlocked;
+  }
+
+  /** Switch observer perspective on the host (`null` = full-map omniscient view, `number` = empire fog view). */
+  setObserverPerspective(perspective: number | null): boolean {
+    return this.canSwitchObserverPerspective() && this.send({ type: 'observer_perspective', perspective });
+  }
+
   /** Stop reconnecting; an explicit leave retains the credential for a manual rejoin. */
   disconnect(leave = true) {
     this.stopped = true;
@@ -439,7 +488,7 @@ export class RemoteClient implements GameClient {
     this.setState('closed');
     if (leave) {
       const saved = rememberedSeat();
-      if (saved?.seat === this.seat && saved.token === this.token) rememberSeat({ ...saved, autoJoin: false });
+      if (saved?.seat === this.seat && saved.token === this.token && (saved.room ?? '') === this.room) rememberSeat({ ...saved, autoJoin: false });
       else if (!saved?.token) rememberSeat(null);
     }
   }
@@ -544,7 +593,7 @@ export class RemoteClient implements GameClient {
         this.seat = msg.seat;
         this.token = msg.token;
         this.gameId = msg.game_id;
-        rememberSeat({ seat: this.seat, name: this.name, gameId: this.gameId, token: msg.token });
+        rememberSeat({ seat: this.seat, name: this.name, gameId: this.gameId, token: msg.token, room: this.room });
         this.send({ type: 'join', seat: this.seat, name: this.name, token: msg.token });
         break;
       case 'welcome':
@@ -554,11 +603,14 @@ export class RemoteClient implements GameClient {
         this.hostPings = msg.map_pings === true;
         this.hostDealQuotes = msg.deal_quotes === true;
         this.hostDealQuoteGpt = msg.deal_quote_gpt === true;
+        this.hostObserverPerspectives = msg.observer_perspectives === true;
+        this.hostCombinedForecast = msg.combined_forecast === true;
+        this.observerUnlocked = false;
         this.attempts = 0;
         // Restore the server snapshot with the following view, before enabling Ready.
         this.welcomeOrders = decodeOrders(msg.orders);
         this.pendingTurn = null;
-        rememberSeat({ seat: this.seat, name: this.name, gameId: this.gameId, token: this.token ?? undefined });
+        rememberSeat({ seat: this.seat, name: this.name, gameId: this.gameId, token: this.token ?? undefined, room: this.room });
         if (this.pingTimer) this.timers.stop(this.pingTimer);
         this.pingTimer = this.timers.every(() => this.send({ type: 'ping' }), 20000);
         break;
@@ -571,10 +623,14 @@ export class RemoteClient implements GameClient {
         const resetOrders = !this.cachedView || this.viewGameId !== this.gameId || this.cachedView.turn !== msg.view.turn;
         this.cachedView = msg.view;
         this.viewGameId = this.gameId;
+        this.observerUnlocked = msg.observer === true;
+        const meta: RemoteViewMeta = { observer: this.observerUnlocked, perspective: msg.perspective ?? null };
         this.forecasts.clear();
         this.forecastReq.clear();
         this.assaults.clear();
         this.assaultReq.clear();
+        this.combinedForecasts.clear();
+        this.combinedReq.clear();
         if (resync) {
           // Only deliberate unsent edits for this same game/turn can replace the snapshot.
           // A reload has no such draft; previously sent orders are never blindly replayed.
@@ -591,7 +647,7 @@ export class RemoteClient implements GameClient {
         }
         if (resync || resetOrders) this.errors = [];
         if (resetOrders && !turn) this.lastTurn = null;
-        this.listeners.view?.(msg.view, turn, resetOrders);
+        this.listeners.view?.(msg.view, turn, resetOrders, meta);
         this.awaitingView = false;
         if (resync) {
           // The UI now shows exactly the pending list that Ready will use.
@@ -626,6 +682,18 @@ export class RemoteClient implements GameClient {
         if (key === undefined) break;
         this.assaultReq.delete(msg.req_id);
         this.assaults.set(key, msg.assault);
+        this.listeners.forecast?.();
+        break;
+      }
+      case 'combined_forecast': {
+        const pending = this.combinedReq.get(msg.req_id);
+        if (!pending) break;
+        this.combinedReq.delete(msg.req_id);
+        // Drop stale replies from an earlier turn or superseded order queue revision.
+        const currentTurn = this.cachedView?.turn ?? 0;
+        if (msg.turn !== currentTurn || msg.turn !== pending.turn) break;
+        if (msg.queue_revision < this.combinedQueueRev || msg.queue_revision !== pending.queue_revision) break;
+        this.combinedForecasts.set(pending.key, msg.forecast);
         this.listeners.forecast?.();
         break;
       }
@@ -780,24 +848,46 @@ export class RemoteClient implements GameClient {
     return JSON.stringify(orders) === this.sentOrders ? this.errors : [];
   }
 
-  forecast(_player: number, unit: number, target: Hex, mode: AttackMode): BattleForecast | null {
-    const key = `${mode}:${unit}:${target.q},${target.r}`;
+  forecast(_player: number, unit: number, target: Hex, mode: AttackMode, pendingPromotions: import('./types').PendingPromotion[] = []): BattleForecast | null {
+    const promoKey = pendingPromotions.map((p) => `${p.unit}=${p.perk}`).join(',');
+    const key = `${mode}:${unit}:${target.q},${target.r}:${promoKey}`;
     if (this.forecasts.has(key)) return this.forecasts.get(key) ?? null;
     if (![...this.forecastReq.values()].includes(key)) {
       const req_id = this.nextReq++;
       this.forecastReq.set(req_id, key);
-      this.send({ type: 'forecast', req_id, unit, target, mode });
+      this.send({ type: 'forecast', req_id, unit, target, mode, ...(pendingPromotions.length > 0 ? { pending_promotions: pendingPromotions } : {}) });
     }
     return null;
   }
 
-  assault(_player: number, unit: number, target: Hex, mode: AttackMode, alongside: AlongsideAttack[]): CityAssaultForecast | null {
-    const key = `${mode}:${unit}:${target.q},${target.r}:${alongside.map((a) => `${a.mode}${a.unit}`).join(',')}`;
+  assault(_player: number, unit: number, target: Hex, mode: AttackMode, alongside: AlongsideAttack[], pendingPromotions: import('./types').PendingPromotion[] = []): CityAssaultForecast | null {
+    const promoKey = pendingPromotions.map((p) => `${p.unit}=${p.perk}`).join(',');
+    const key = `${mode}:${unit}:${target.q},${target.r}:${alongside.map((a) => `${a.mode}${a.unit}`).join(',')}:${promoKey}`;
     if (this.assaults.has(key)) return this.assaults.get(key) ?? null;
     if (![...this.assaultReq.values()].includes(key)) {
       const req_id = this.nextReq++;
       this.assaultReq.set(req_id, key);
-      this.send({ type: 'assault', req_id, unit, target, mode, alongside });
+      this.send({ type: 'assault', req_id, unit, target, mode, alongside, ...(pendingPromotions.length > 0 ? { pending_promotions: pendingPromotions } : {}) });
+    }
+    return null;
+  }
+
+  combinedForecast(_player: number, target: Hex, attacks: CombinedAttackInput[], queueRevision = 0, departing: number[] = [], pendingPromotions: import('./types').PendingPromotion[] = []): CombinedUnitForecast | null {
+    if (!this.hostCombinedForecast) return null;
+    const turn = this.cachedView?.turn ?? 0;
+    if (queueRevision > this.combinedQueueRev) {
+      this.combinedQueueRev = queueRevision;
+      this.combinedForecasts.clear();
+      this.combinedReq.clear();
+    }
+    const rev = this.combinedQueueRev;
+    const promoKey = pendingPromotions.map((p) => `${p.unit}=${p.perk}`).join(',');
+    const key = `${turn}:${rev}:${target.q},${target.r}:${attacks.map((a) => `${a.kind[0]}${a.unit}${a.path?.length ? `@${a.path.map((h) => `${h.q}.${h.r}`).join(';')}` : ''}`).join(',')}:${departing.join(',')}:${promoKey}`;
+    if (this.combinedForecasts.has(key)) return this.combinedForecasts.get(key) ?? null;
+    if (![...this.combinedReq.values()].some((p) => p.key === key)) {
+      const req_id = this.nextReq++;
+      this.combinedReq.set(req_id, { key, turn, queue_revision: rev });
+      this.send({ type: 'combined_forecast', req_id, turn, queue_revision: rev, target, attacks, ...(departing.length > 0 ? { departing } : {}), ...(pendingPromotions.length > 0 ? { pending_promotions: pendingPromotions } : {}) });
     }
     return null;
   }

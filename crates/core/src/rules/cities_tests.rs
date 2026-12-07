@@ -91,7 +91,7 @@ fn walls_upgrade_one_level_at_a_time_with_era_caps_and_gold_quotes() {
         economy::production_blocker(&state, city(&state, id), upgrade, true),
         Some("Build Walls first.".into())
     );
-    // Before Walls, the forecast quotes the first upgrade (to level II), not a level-I price.
+    // Before Walls, the forecast quotes the first upgrade (240 Production).
     assert_eq!(
         economy::city_production_cost(&state, city(&state, id), upgrade),
         240
@@ -103,15 +103,11 @@ fn walls_upgrade_one_level_at_a_time_with_era_caps_and_gold_quotes() {
         &mut Vec::new()
     ));
     assert_eq!(city(&state, id).wall_tier(), 1);
+    assert_eq!(city(&state, id).walls_upgrades, 0);
+    assert_eq!(city(&state, id).walls_max_hp(), 100);
     state.player_mut(P0).gold = 10_000;
-    for level in 2..=9_u8 {
-        for tech in TechId::ALL {
-            if crate::eras::era_of_tech(tech) < level - 1 {
-                state.player_mut(P0).techs.insert(tech);
-            }
-        }
-        assert_eq!(state.era_of(P0), level - 1);
-        let cost = 80 * (i32::from(level) + 1);
+    for stack in 0..data::MAX_WALL_UPGRADES {
+        let cost = 80 * (i32::from(stack) + 3);
         assert_eq!(
             economy::city_production_cost(&state, city(&state, id), upgrade),
             cost
@@ -129,26 +125,147 @@ fn walls_upgrade_one_level_at_a_time_with_era_caps_and_gold_quotes() {
             economy::buy_check::<String>(&state, city(&state, id), upgrade, gold_cost).is_none()
         );
         assert!(complete_item(&mut state, id, upgrade, &mut Vec::new()));
-        assert_eq!(city(&state, id).wall_tier(), level);
+        assert_eq!(city(&state, id).walls_upgrades, stack + 1);
         assert_eq!(
-            economy::production_blocker(&state, city(&state, id), upgrade, true),
-            Some(if level == data::MAX_WALL_TIER {
-                format!(
-                    "Walls are at level {}, the top level.",
-                    data::wall_level_label(level)
-                )
-            } else {
-                format!(
-                    "Walls are at level {}, the most you can have until you reach the next era.",
-                    data::wall_level_label(level)
-                )
-            })
+            city(&state, id).walls_max_hp(),
+            100 * (100 + 10 * i32::from(stack + 1)) / 100
         );
     }
+    assert_eq!(
+        economy::production_blocker(&state, city(&state, id), upgrade, true),
+        Some("Walls are at maximum fortification (+50%).".into())
+    );
+    // Advancing to Future era auto-scales the base tier while keeping the +50% upgrade bonus.
+    for tech in TechId::ALL {
+        state.player_mut(P0).techs.insert(tech);
+    }
+    scale_walls_to_era(&mut state);
+    assert_eq!(city(&state, id).wall_tier(), 9);
+    assert_eq!(city(&state, id).walls_max_hp(), 500 * 150 / 100);
     assert!(!city(&state, id).buildings.contains(&BuildingKind::Castle));
     assert!(!city(&state, id).buildings.contains(&BuildingKind::StarFort));
     crate::rules::battle::capture_city(&mut state, id, P1, &mut Vec::new());
     assert_eq!(city(&state, id).wall_tier(), 9);
+}
+
+#[test]
+fn walls_sync_on_research_era_advance_and_ownership_change_before_next_combat() {
+    use crate::rules::resolve_turn;
+    use crate::view::player_view;
+    use std::collections::BTreeMap;
+
+    // Part A: Researching a Classical tech inside resolve_turn syncs standing Walls immediately
+    // in the returned planning view (without healing damaged Walls) AND before next turn's combat.
+    let mut s = test_game(&[(Faction::Athens, 0), (Faction::Byzantium, 1)]);
+    let c0 = found(&mut s, P0, at(5, 5));
+    let c1 = found(&mut s, P1, at(14, 5));
+    let turn = s.turn;
+    {
+        let c = city_mut(&mut s, c0);
+        c.buildings.insert(BuildingKind::Walls);
+        c.walls_level = 1;
+        c.walls_damage = 30; // 70/100 HP remaining in Ancient era
+        c.last_attacked_turn = Some(turn); // mid-siege: no passive quiet repair
+    }
+    // Grant all Ancient-era techs so IronWorking (Classical) is unlocked and completes this turn.
+    for tech in TechId::ALL {
+        if data::tech_era(tech) == "Ancient" {
+            s.player_mut(P0).techs.insert(tech);
+        }
+    }
+    s.player_mut(P0).researching = Some(TechId::IronWorking);
+    s.player_mut(P0).science_stored = 10_000;
+
+    let (after_research, _) = resolve_turn(&s, &BTreeMap::new());
+    assert_eq!(after_research.era_of(P0), 1, "P0 entered Classical era");
+    let c_after = city(&after_research, c0);
+    assert_eq!(
+        c_after.wall_tier(),
+        2,
+        "Walls scaled immediately after research"
+    );
+    assert_eq!(c_after.walls_max_hp(), 150);
+    assert_eq!(
+        c_after.walls_hp(),
+        70,
+        "damaged Walls must keep remaining HP (no free heal on era advance)"
+    );
+    let v0 = player_view(&after_research, P0);
+    let cv0 = v0.cities.iter().find(|c| c.id == c0).unwrap();
+    assert_eq!(cv0.walls_level, 2);
+    assert_eq!(cv0.walls_max_hp, 150);
+    assert_eq!(cv0.walls_hp, 70);
+
+    // Next turn's combat sees the era-2 Walls tier immediately (not stale tier 1).
+    let mut combat_state = after_research.clone();
+    // Place a healthy at-war Archer from P1 2 hexes away to fire at c0 on the very next turn.
+    let archer = spawn_unit(&mut combat_state, P1, UnitKind::Archer, at(7, 5));
+    let mut orders = BTreeMap::new();
+    orders.insert(
+        P1,
+        vec![Order::RangedAttack {
+            unit: archer,
+            target: at(5, 5),
+        }],
+    );
+    let (after_shot, _) = resolve_turn(&combat_state, &orders);
+    let c_shot = city(&after_shot, c0);
+    assert_eq!(c_shot.wall_tier(), 2);
+    assert_eq!(c_shot.walls_max_hp(), 150);
+    assert!(
+        c_shot.walls_hp() < 70,
+        "Archer shot damaged the era-2 Walls"
+    );
+
+    // Part B: Late ownership transfer (Byzantium buying a walled city from a more advanced owner)
+    // drops the city's Walls to the buyer's era immediately in the returned planning view.
+    let mut buy_state = after_research.clone();
+    // Give P0 a second non-capital walled city 4 tiles from Constantinople, with touching borders.
+    let c_sold = found(&mut buy_state, P0, at(10, 5));
+    buy_state.map.get_mut(at(12, 5)).unwrap().owner = Some(P1);
+    let _ = c1;
+    {
+        let c = city_mut(&mut buy_state, c_sold);
+        c.buildings.insert(BuildingKind::Walls);
+        c.walls_level = 2; // Classical (150 max HP)
+        c.walls_damage = 120; // 30 HP left
+    }
+    // Ensure Peace so BuyCity settles cleanly and P1 (Byzantium, Ancient era = 0) has enough Gold.
+    buy_state.diplomacy = Some(crate::diplomacy::DiplomacyState::new(
+        buy_state.players.iter().map(|p| p.team),
+    ));
+    buy_state.player_mut(P1).gold = 50_000;
+    spawn_unit(&mut buy_state, P1, UnitKind::Scout, at(12, 5));
+    crate::rules::visibility::update_explored(&mut buy_state);
+    let mut buy_orders = BTreeMap::new();
+    buy_orders.insert(P1, vec![Order::BuyCity { city: c_sold }]);
+    assert_eq!(
+        crate::buy_city::blocker(&buy_state, P1, c_sold),
+        None,
+        "BuyCity must be legal"
+    );
+    let (after_buy, _) = resolve_turn(&buy_state, &buy_orders);
+    assert_eq!(
+        city(&after_buy, c_sold).owner,
+        P1,
+        "Byzantium bought the city"
+    );
+    assert_eq!(after_buy.era_of(P1), 0, "Byzantium is still in Ancient era");
+    let sold_after = city(&after_buy, c_sold);
+    assert_eq!(
+        sold_after.wall_tier(),
+        1,
+        "Walls scaled down immediately to buyer's Ancient era"
+    );
+    assert_eq!(sold_after.walls_max_hp(), 100);
+    assert!(
+        sold_after.walls_hp() >= 1,
+        "damaged Walls stay intact when scaling down on transfer"
+    );
+    let v1 = player_view(&after_buy, P1);
+    let cv1 = v1.cities.iter().find(|c| c.id == c_sold).unwrap();
+    assert_eq!(cv1.walls_level, 1);
+    assert_eq!(cv1.walls_max_hp, 100);
 }
 
 /// An online guest's order: the pick is stored on the city unchecked, and a tile off the map there made
@@ -2381,6 +2498,7 @@ fn research_queue_runs_across_eras_behind_the_rest_of_each_era() {
         Irrigation,
         Masonry,
         BronzeWorking,
+        Sailing,
         Currency,
         Writing,
         Mathematics,
@@ -2390,7 +2508,7 @@ fn research_queue_runs_across_eras_behind_the_rest_of_each_era() {
     assert_eq!(s.player(P0).researching, Some(Irrigation));
     // It survives the era-up and goes on into the Classical era.
     s.player_mut(P0).science_stored = 100_000;
-    for _ in 0..5 {
+    for _ in 0..6 {
         process_research(&mut s, &mut Vec::new());
     }
     assert_eq!(crate::eras::current_era(&s.player(P0).techs), 1);
@@ -3670,51 +3788,242 @@ fn no_purchase_under_threat_stops_military_buys_near_an_enemy_and_is_off_by_defa
 }
 
 #[test]
-fn two_empires_buying_one_tile_the_same_turn_is_drawn_by_seed_not_seat() {
+fn two_empires_buying_one_tile_the_same_turn_follow_the_line_of_succession() {
+    use crate::events::TileContestRule;
     let mut s = two_players();
     let a = found(&mut s, P0, at(8, 8));
     let b = found(&mut s, P1, at(8, 12));
     crate::visibility::update_explored(&mut s);
     s.player_mut(P0).gold = 1000;
     s.player_mut(P1).gold = 1000;
-    let shared = buy_candidates(&s, city(&s, a))
+    let shared: Vec<Hex> = buy_candidates(&s, city(&s, a))
         .into_iter()
-        .find(|h| buy_candidates(&s, city(&s, b)).contains(h))
-        .expect("the two cities border a common free tile");
-    let orders = BTreeMap::from([
-        (P0, vec![buy_tile(a, shared)]),
-        (P1, vec![buy_tile(b, shared)]),
-    ]);
-    let mut winners = BTreeSet::new();
-    for seed in 0..40 {
-        s.dice_seed = Some(seed);
-        let (control, _) = crate::resolve_turn(&s, &BTreeMap::new());
-        let (next, events) = crate::resolve_turn(&s, &orders);
-        let winner = next
-            .map
-            .get(shared)
-            .unwrap()
-            .owner
-            .expect("someone buys it");
-        let loser = if winner == P0 { P1 } else { P0 };
-        winners.insert(winner);
-        // The loser fails the ordinary way and keeps its Gold.
-        assert!(events.iter().any(|e| matches!(e,
-            Event::OrderFailed { player, reason } if *player == loser && reason.contains("already owned"))));
-        assert_eq!(next.player(loser).gold, control.player(loser).gold);
-        assert!(next.player(winner).gold < control.player(winner).gold);
-        // The same seed gives the same result.
+        .filter(|h| buy_candidates(&s, city(&s, b)).contains(h))
+        .collect();
+    let (pa, pb) = (city(&s, a).pos, city(&s, b).pos);
+    let even = *shared
+        .iter()
+        .find(|h| h.distance(pa) == h.distance(pb))
+        .expect("a common free tile as far from both cities");
+    // Resolve both bids on `tile` under several seeds: the winner, and the loser's notice.
+    let contest = |s: &GameState, tile: Hex| {
+        let orders = BTreeMap::from([(P0, vec![buy_tile(a, tile)]), (P1, vec![buy_tile(b, tile)])]);
+        let mut outcomes = BTreeSet::new();
+        for seed in 0..40 {
+            let mut s = s.clone();
+            s.dice_seed = Some(seed);
+            let (control, _) = crate::resolve_turn(&s, &BTreeMap::new());
+            let (next, events) = crate::resolve_turn(&s, &orders);
+            let winner = next.map.get(tile).unwrap().owner.expect("someone buys it");
+            let loser = if winner == P0 { P1 } else { P0 };
+            let (win_city, lose_city) = if winner == P0 { (a, b) } else { (b, a) };
+            // The loser is told who won and why, and keeps its Gold.
+            let rule = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::TileBuyLost {
+                        city,
+                        owner,
+                        tile: t,
+                        winner: w,
+                        winner_city,
+                        rule,
+                    } if *owner == loser => {
+                        assert_eq!(
+                            (*city, *t, *w, *winner_city),
+                            (lose_city, tile, winner, win_city)
+                        );
+                        Some(*rule)
+                    }
+                    _ => None,
+                })
+                .expect("the loser's notice");
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::OrderFailed { player, .. } if *player == loser))
+            );
+            assert_eq!(next.player(loser).gold, control.player(loser).gold);
+            assert!(next.player(winner).gold < control.player(winner).gold);
+            outcomes.insert((winner, rule));
+        }
+        outcomes
+    };
+    // 1. The closer city wins, whatever the seed (and whichever seat it is).
+    if let Some(&near_a) = shared.iter().find(|h| h.distance(pa) < h.distance(pb)) {
         assert_eq!(
-            crate::resolve_turn(&s, &orders)
-                .0
-                .map
-                .get(shared)
-                .unwrap()
-                .owner,
-            Some(winner)
+            contest(&s, near_a),
+            BTreeSet::from([(P0, TileContestRule::Closer)])
         );
     }
-    assert_eq!(winners.len(), 2, "either seat can win the tile");
+    if let Some(&near_b) = shared.iter().find(|h| h.distance(pb) < h.distance(pa)) {
+        assert_eq!(
+            contest(&s, near_b),
+            BTreeSet::from([(P1, TileContestRule::Closer)])
+        );
+    }
+    // 2. Just as close: the larger city.
+    city_mut(&mut s, b).population = 3;
+    assert_eq!(
+        contest(&s, even),
+        BTreeSet::from([(P1, TileContestRule::Larger)])
+    );
+    // 3. Just as large: the older city (founded on an earlier turn).
+    city_mut(&mut s, b).population = city(&s, a).population;
+    city_mut(&mut s, a).founded_turn = city(&s, b).founded_turn.saturating_sub(1);
+    city_mut(&mut s, b).founded_turn = city(&s, a).founded_turn + 1;
+    assert_eq!(
+        contest(&s, even),
+        BTreeSet::from([(P0, TileContestRule::Older)])
+    );
+    // 4. Just as old: the higher price (a city that has bought more tiles pays more).
+    city_mut(&mut s, b).founded_turn = city(&s, a).founded_turn;
+    city_mut(&mut s, b).tiles_claimed += 1;
+    assert_eq!(
+        contest(&s, even),
+        BTreeSet::from([(P1, TileContestRule::PaidMore)])
+    );
+    // 5. Equal on everything: a seeded draw, so either seat can win.
+    city_mut(&mut s, b).tiles_claimed = city(&s, a).tiles_claimed;
+    assert_eq!(
+        contest(&s, even),
+        BTreeSet::from([(P0, TileContestRule::Draw), (P1, TileContestRule::Draw)])
+    );
+    // A bid that could not buy the tile anyway never wins, and fails the ordinary way.
+    s.player_mut(P1).gold = 0;
+    city_mut(&mut s, b).population = 9;
+    let orders = BTreeMap::from([(P0, vec![buy_tile(a, even)]), (P1, vec![buy_tile(b, even)])]);
+    let (next, events) = crate::resolve_turn(&s, &orders);
+    assert_eq!(next.map.get(even).unwrap().owner, Some(P0));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::TileBuyLost { .. }))
+    );
+}
+
+#[test]
+fn a_second_city_of_the_losing_empire_cannot_buy_the_contested_tile_first() {
+    // P0 (the lower seat, whose city orders resolve first) bids on a tile from two cities; P1's
+    // city, no farther and larger, outranks both. Every P0 order on that tile waits for the contest, so P1 gets it.
+    let mut s = two_players();
+    let b = found(&mut s, P1, at(8, 12));
+    let mut found_p0 = None;
+    let sites: Vec<(i32, i32)> = (3..14).flat_map(|x| (6..16).map(move |y| (x, y))).collect();
+    'search: for &(x1, y1) in &sites {
+        for &(x2, y2) in &sites {
+            let mut t = s.clone();
+            let u1 = spawn_unit(&mut t, P0, UnitKind::Settler, at(x1, y1));
+            let Ok(a) = found_city(&mut t, u1, &mut Vec::new()) else {
+                continue;
+            };
+            let u2 = spawn_unit(&mut t, P0, UnitKind::Settler, at(x2, y2));
+            let Ok(a2) = found_city(&mut t, u2, &mut Vec::new()) else {
+                continue;
+            };
+            crate::visibility::update_explored(&mut t);
+            let (pa, pa2, pb) = (city(&t, a).pos, city(&t, a2).pos, city(&t, b).pos);
+            let tile = buy_candidates(&t, city(&t, b)).into_iter().find(|h| {
+                buy_candidates(&t, city(&t, a)).contains(h)
+                    && buy_candidates(&t, city(&t, a2)).contains(h)
+                    && h.distance(pb) <= h.distance(pa).min(h.distance(pa2))
+            });
+            if let Some(tile) = tile {
+                found_p0 = Some((t, a, a2, tile));
+                break 'search;
+            }
+        }
+    }
+    let (mut s, a, a2, tile) = found_p0.expect("a tile all three cities can buy, P1's no farther");
+    // P1's city is also the larger, so it outranks both P0 bids even where the distances tie.
+    city_mut(&mut s, b).population = 5;
+    s.player_mut(P0).gold = 1000;
+    s.player_mut(P1).gold = 1000;
+    let orders = BTreeMap::from([
+        (P0, vec![buy_tile(a, tile), buy_tile(a2, tile)]),
+        (P1, vec![buy_tile(b, tile)]),
+    ]);
+    let (control, _) = crate::resolve_turn(&s, &BTreeMap::new());
+    let (next, events) = crate::resolve_turn(&s, &orders);
+    assert_eq!(next.map.get(tile).unwrap().owner, Some(P1));
+    assert_eq!(next.player(P0).gold, control.player(P0).gold);
+    let lost: Vec<CityId> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TileBuyLost { city, owner, .. } if *owner == P0 => Some(*city),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(lost, vec![a, a2]);
+}
+
+#[test]
+fn a_second_city_of_the_leading_empire_cannot_buy_ahead_of_a_better_rival_bid() {
+    // The mirror case: P1's leading city outranks P0's, but it already bought something this
+    // turn, so its bid fails. P1's second city ranks below P0's city, so P0 gets the tile, not
+    // the second city that happens to resolve in P1's own order list.
+    let mut s = two_players();
+    let b = found(&mut s, P1, at(8, 12));
+    let mut found_cities = None;
+    let sites: Vec<(i32, i32)> = (3..14).flat_map(|x| (6..16).map(move |y| (x, y))).collect();
+    'search: for &(x1, y1) in &sites {
+        for &(x2, y2) in &sites {
+            let mut t = s.clone();
+            let u1 = spawn_unit(&mut t, P0, UnitKind::Settler, at(x1, y1));
+            let Ok(a) = found_city(&mut t, u1, &mut Vec::new()) else {
+                continue;
+            };
+            let u2 = spawn_unit(&mut t, P1, UnitKind::Settler, at(x2, y2));
+            let Ok(b2) = found_city(&mut t, u2, &mut Vec::new()) else {
+                continue;
+            };
+            crate::visibility::update_explored(&mut t);
+            let (pa, pb, pb2) = (city(&t, a).pos, city(&t, b).pos, city(&t, b2).pos);
+            let tile = buy_candidates(&t, city(&t, b)).into_iter().find(|h| {
+                buy_candidates(&t, city(&t, a)).contains(h)
+                    && buy_candidates(&t, city(&t, b2)).contains(h)
+                    && h.distance(pb) <= h.distance(pa)
+                    && h.distance(pa) <= h.distance(pb2)
+            });
+            if let Some(tile) = tile {
+                found_cities = Some((t, a, b2, tile));
+                break 'search;
+            }
+        }
+    }
+    let (mut s, a, b2, tile) =
+        found_cities.expect("a tile all three cities can buy, ranked b, then a, then b2");
+    // Sizes break any distance tie the same way: b, then a, then b2.
+    city_mut(&mut s, b).population = 5;
+    city_mut(&mut s, a).population = 3;
+    city_mut(&mut s, b2).population = 1;
+    s.player_mut(P0).gold = 1000;
+    s.player_mut(P1).gold = 1000;
+    let orders = BTreeMap::from([
+        (P0, vec![buy_tile(a, tile)]),
+        (
+            P1,
+            vec![
+                Order::BuyItem {
+                    city: b,
+                    item: spearman(),
+                },
+                buy_tile(b, tile),
+                buy_tile(b2, tile),
+            ],
+        ),
+    ]);
+    let (next, events) = crate::resolve_turn(&s, &orders);
+    assert_eq!(next.map.get(tile).unwrap().owner, Some(P0));
+    assert_eq!(next.map.get(tile).unwrap().city, Some(a));
+    // P1's second city is told it lost to P0's better-placed city.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TileBuyLost { city, owner, winner, winner_city, .. }
+            if *city == b2 && *owner == P1 && *winner == P0 && *winner_city == a
+    )));
 }
 
 #[test]

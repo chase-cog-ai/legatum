@@ -37,11 +37,10 @@ pub struct PlayerSetup {
     /// and hashes from before it existed are unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub search: bool,
-    /// Hard (experimental): this Hard AI plays the opt-in search stack
-    /// (`legatum_ai::search::SearchConfig::experimental_full`: win plan, joint army tactics and
-    /// the fitted position value), deciding only from its own view. An AI choice, not a rule: it
-    /// changes only which orders the seat submits. Ignored unless the seat is an AI at Hard
-    /// without `search`. Omitted when false, so saves, tapes and hashes are unchanged.
+    /// Retired 2026-12-06 (#1018): Hard now uses the 3-layer search stack by default.
+    /// Kept on `PlayerSetup` so historical saves and tapes with `"experimental":true`
+    /// preserve their canonical JSON hash and replay their recorded turns bit-identically.
+    /// New setups leave this false (omitted on serialize); `make_brain` ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub experimental: bool,
 }
@@ -240,6 +239,11 @@ pub struct Tile {
     /// leave a tile, whoever owns it. Omitted at 0, so road-free maps keep their hashes.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub road: u8,
+    /// River edges along this tile's hex borders (`crate::rivers`): bit d (0..6) marks a river
+    /// along the edge shared with the neighbour in direction d (`hex::DIRECTIONS[d]`). Symmetric
+    /// across shared edges. Omitted at 0, so river-free maps keep their hashes.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub river: u8,
 }
 
 impl Tile {
@@ -256,11 +260,20 @@ impl Tile {
             terrain_improvement: None,
             pillaged: false,
             road: 0,
+            river: 0,
         }
     }
 
     pub fn is_road(&self) -> bool {
         self.road != 0
+    }
+
+    pub fn has_river(&self) -> bool {
+        self.river != 0
+    }
+
+    pub fn has_river_edge(&self, dir: usize) -> bool {
+        (self.river & (1 << (dir % 6))) != 0
     }
 }
 
@@ -358,6 +371,59 @@ impl Map {
     pub fn is_road(&self, h: Hex) -> bool {
         self.get(h).is_some_and(Tile::is_road)
     }
+
+    /// Mark a river edge symmetrically between `a` and `a.neighbor(dir)`.
+    pub fn set_river_edge(&mut self, a: Hex, dir: usize) {
+        let dir = dir % 6;
+        let b = a.neighbor(dir);
+        if let Some(ta) = self.get_mut(a) {
+            ta.river |= 1 << dir;
+        }
+        if let Some(tb) = self.get_mut(b) {
+            tb.river |= 1 << ((dir + 3) % 6);
+        }
+    }
+
+    /// True if `a` and `b` are adjacent hexes separated by a river edge.
+    pub fn has_river_between(&self, a: Hex, b: Hex) -> bool {
+        let Some(dir) = a.direction_to(b) else {
+            return false;
+        };
+        self.get(a).is_some_and(|t| t.has_river_edge(dir))
+    }
+
+    /// True if roads stand on both `a` and `b`, bridging any river edge between them.
+    pub fn is_bridged(&self, a: Hex, b: Hex) -> bool {
+        self.is_road(a) && self.is_road(b)
+    }
+
+    /// True if `a` and `b` are separated by a river edge without roads bridging both sides.
+    pub fn has_unbridged_river(&self, a: Hex, b: Hex) -> bool {
+        self.has_river_between(a, b) && !self.is_bridged(a, b)
+    }
+
+    /// Movement cost for a land unit stepping from `from` to adjacent `to`, or `None` if
+    /// impassable. Crossing an unbridged river edge adds `RIVER_CROSSING_MOVE_COST` (+1).
+    pub fn step_cost(&self, from: Hex, to: Hex) -> Option<i32> {
+        let base = self.move_cost(to)?;
+        let extra =
+            i32::from(self.has_unbridged_river(from, to)) * crate::rivers::RIVER_CROSSING_MOVE_COST;
+        Some(base + extra)
+    }
+
+    /// Indexed form of `step_cost`, fast-pathing tiles with no river edges.
+    #[inline]
+    pub fn step_cost_at(&self, from_idx: usize, to_idx: usize) -> Option<i32> {
+        let base = self.move_cost_at(to_idx)?;
+        if self.tiles[from_idx].river == 0 {
+            return Some(base);
+        }
+        let from = self.hex_at(from_idx);
+        let to = self.hex_at(to_idx);
+        let extra =
+            i32::from(self.has_unbridged_river(from, to)) * crate::rivers::RIVER_CROSSING_MOVE_COST;
+        Some(base + extra)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +469,9 @@ pub struct Unit {
     /// (`rules::promotion::level`). Kept through upgrades. Omitted at 0.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub xp: u32,
+    /// Chosen A/B veteran specializations (`rules::promotion`). Kept through upgrades.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub promotions: Vec<VeteranPerk>,
     /// Fortification defense bonus (0..=FORTIFY_MAX), +3 per full idle turn.
     pub fortify: i32,
     /// Moved or fought this turn (no healing).
@@ -505,11 +574,17 @@ pub struct City {
     #[serde(default)]
     pub bought: Option<ProductionPurchase>,
     pub buildings: BTreeSet<BuildingKind>,
-    /// Completed Walls level, 0 when unwalled. A captured city retains it.
+    /// Completed Walls level, 0 when unwalled. Scales automatically with the owner's era.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub walls_level: u8,
-    /// Damage the Walls bar has taken (`combat::walls_hp`). It never heals on its own: the next
-    /// completed Walls build restores it, and a bar that reaches 0 destroys the Walls.
+    /// Stackable `UpgradeWalls` fortification count (0..=`data::MAX_WALL_UPGRADES`); each adds
+    /// +10% to the city's era-scaled Walls HP bar. Reset to 0 when Walls are breached or stripped.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub walls_upgrades: u8,
+    /// Damage the Walls bar has taken (`combat::walls_hp`). Standing Walls repair passively after
+    /// `combat::WALLS_QUIET_TURNS` quiet turns with no adjacent at-war military unit
+    /// (`rules::cities::repair_walls`), or immediately via a completed Walls build; a bar that
+    /// reaches 0 destroys the Walls.
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub walls_damage: i32,
     /// Empire that breached this city's Walls during the current war (`Event::WallsBreached`).
@@ -544,17 +619,22 @@ impl City {
     pub fn wall_tier(&self) -> u8 {
         crate::data::wall_tier(self)
     }
-    /// What is left of the Walls bar (`combat::walls_hp_with`); 0 without Walls.
+    /// What is left of the Walls bar (`combat::walls_hp_upgraded`); 0 without Walls.
     pub fn walls_hp(&self) -> i32 {
-        crate::combat::walls_hp_with(
+        crate::combat::walls_hp_upgraded(
             self.wall_tier(),
+            self.walls_upgrades,
             self.walls_damage,
             self.has_constantinople_walls(),
         )
     }
-    /// The full Walls bar at the city's level (`combat::walls_max_hp_with`); 0 without Walls.
+    /// The full Walls bar at the city's level and upgrades (`combat::walls_max_hp_upgraded`); 0 without Walls.
     pub fn walls_max_hp(&self) -> i32 {
-        crate::combat::walls_max_hp_with(self.wall_tier(), self.has_constantinople_walls())
+        crate::combat::walls_max_hp_upgraded(
+            self.wall_tier(),
+            self.walls_upgrades,
+            self.has_constantinople_walls(),
+        )
     }
     /// Whether Byzantium's Walls of Constantinople stand in this city.
     pub fn has_constantinople_walls(&self) -> bool {
@@ -698,6 +778,9 @@ pub struct CityMemory {
     pub walls: bool,
     #[serde(default)]
     pub walls_level: u8,
+    /// Stackable `UpgradeWalls` fortification count when last seen (`City::walls_upgrades`).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub walls_upgrades: u8,
     /// Damage the Walls bar had taken when last seen (`City::walls_damage`).
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub walls_damage: i32,
@@ -742,6 +825,7 @@ impl From<&City> for CityMemory {
             hp: city.hp,
             walls: city.wall_tier() > 0,
             walls_level: city.wall_tier(),
+            walls_upgrades: city.walls_upgrades,
             walls_damage: city.walls_damage,
             citadel: city.wall_tier() >= 2,
             star_fort: city.wall_tier() >= 3,
@@ -772,6 +856,7 @@ impl CityMemory {
                 hp: crate::data::CITY_HP,
                 walls: false,
                 walls_level: 0,
+                walls_upgrades: 0,
                 walls_damage: 0,
                 citadel: false,
                 star_fort: false,
@@ -1200,19 +1285,71 @@ impl GameState {
 
     /// The moves `u` gets a turn.
     pub fn unit_moves_of(&self, u: &Unit) -> i32 {
-        self.unit_stats_of(u).moves
+        self.unit_stats_of(u).moves + crate::rules::promotion::movement_bonus(&u.promotions)
     }
 
-    /// What `u` pays to enter `h`: `Map::move_cost` under its own unit rules, or `None` when
-    /// impassable. An Egyptian Chariot Archer pays its whole turn for Forest or Hills without a
-    /// road (`data::chariot_step_cost`). Movement resolution and route previews both use this.
-    pub fn unit_step_cost(&self, u: &Unit, h: Hex) -> Option<i32> {
-        let cost = self.map.move_cost(h)?;
+    /// Whether `owner` has researched Coast embarkation (`data::EMBARK_TECH`).
+    /// Barbarians never embark.
+    #[inline]
+    pub fn can_embark_coast(&self, owner: PlayerId) -> bool {
+        !owner.is_barbarian() && self.player(owner).techs.contains(&crate::data::EMBARK_TECH)
+    }
+
+    /// Movement cost for `owner` entering tile `index`, allowing Coast (cost 1, no road bonus)
+    /// once `owner` knows `Currency`. Generic `Map::move_cost` stays strictly land-only.
+    #[inline]
+    pub fn tile_move_cost_at_for(&self, owner: PlayerId, index: usize) -> Option<i32> {
+        let t = &self.map.tiles[index];
+        if t.terrain == Terrain::Coast && self.can_embark_coast(owner) {
+            return Some(1);
+        }
+        self.map.move_cost_at(index)
+    }
+
+    /// Movement cost for `owner` entering `h`, allowing Coast once `owner` knows `Currency`.
+    #[inline]
+    pub fn tile_move_cost_for(&self, owner: PlayerId, h: Hex) -> Option<i32> {
+        self.map
+            .index(h)
+            .and_then(|i| self.tile_move_cost_at_for(owner, i))
+    }
+
+    /// What `u` pays to step from `from` into `to`: `tile_move_cost_for` under its own unit rules,
+    /// including unbridged river crossing cost (`Map::step_cost`), or `None` when impassable. Both
+    /// shore transitions (embarking onto Coast or disembarking from Coast onto any passable land,
+    /// including rough terrain and Egyptian Chariot Archers) cost 1 move. Movement resolution and
+    /// route previews both use this.
+    pub fn unit_step_cost_from(&self, u: &Unit, from: Hex, to: Hex) -> Option<i32> {
+        let base = self.tile_move_cost_for(u.owner, to)?;
+        if self
+            .map
+            .get(from)
+            .is_some_and(|t| t.terrain == Terrain::Coast)
+            || self
+                .map
+                .get(to)
+                .is_some_and(|t| t.terrain == Terrain::Coast)
+        {
+            return Some(1);
+        }
+        let step = self.map.step_cost(from, to)?;
+        let river = step - base;
         Some(if self.is_chariot_archer(u) {
-            crate::data::chariot_step_cost(cost, self.unit_moves_of(u))
+            crate::data::chariot_step_cost(base, self.unit_moves_of(u)) + river
         } else {
-            cost
+            step
         })
+    }
+
+    /// What `u` pays to enter `h` from its current position (`unit_step_cost_from(u, u.pos, h)`).
+    pub fn unit_step_cost(&self, u: &Unit, h: Hex) -> Option<i32> {
+        self.unit_step_cost_from(u, u.pos, h)
+    }
+
+    /// What `u` pays to step from `from` to adjacent `to`, including unbridged river crossing
+    /// cost and Coast embarkation.
+    pub fn unit_edge_cost(&self, u: &Unit, from: Hex, to: Hex) -> Option<i32> {
+        self.unit_step_cost_from(u, from, to)
     }
 
     /// Whether `u` is an Egyptian Chariot Archer (`data::is_chariot_archer_rules`).

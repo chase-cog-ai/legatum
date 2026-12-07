@@ -14,8 +14,11 @@ const DAMAGE_TABLE: [i32; 101] = [
     189, 197, 205, 213, 222,
 ];
 
-pub const ROLL_MIN: i32 = 80;
-pub const ROLL_MAX: i32 = 120;
+/// Combat is deterministic (rules 103): every hit deals exactly its base damage. The roll range is
+/// kept as a single value, 100%, so code that loops over it still compiles; a later cleanup removes it.
+/// Through rules 102 each side rolled 80-120%, a Civ 6 carry-over from the first engine commit.
+pub const ROLL_MIN: i32 = 100;
+pub const ROLL_MAX: i32 = 100;
 
 /// The class bonus (user, 2026-10-10: "melee beats horse, ranged beats melee, horse beats ranged"):
 /// a side in a fight against the class it beats gains this percent of its unit's base strength,
@@ -248,6 +251,43 @@ pub fn add_mounted_city_penalty_rules(
     let penalty = mounted_city_penalty_rules(off, faction, kind, shot);
     if penalty != 0 {
         b.add(MOUNTED_CITY_LABEL, -penalty);
+    }
+}
+
+/// Melee attacks launched across a river edge lose this percent of base strength, rounded down.
+/// Ranged attacks shoot across rivers without penalty.
+pub const RIVER_CROSSING_PENALTY_PERCENT: i32 = crate::rivers::RIVER_MELEE_PENALTY_PERCENT;
+/// The breakdown line of the river-crossing melee penalty (states the percentage).
+pub const RIVER_CROSSING_LABEL: &str = "Attacking across a river (-20%)";
+
+/// Strength lost by a melee attack across a river edge (`RIVER_CROSSING_PENALTY_PERCENT` of base
+/// strength, rounded down); 0 for ranged shots.
+pub fn river_crossing_penalty_rules(
+    off: FactionRuleSet,
+    faction: Faction,
+    kind: UnitKind,
+    shot: bool,
+) -> i32 {
+    if shot {
+        return 0;
+    }
+    data::unit_stats_for_rules(off, faction, kind).strength * RIVER_CROSSING_PENALTY_PERCENT / 100
+}
+
+/// Add the river-crossing penalty to an attacker's breakdown when attacking across a river in melee.
+pub fn add_river_crossing_penalty_rules(
+    b: &mut Breakdown,
+    off: FactionRuleSet,
+    faction: Faction,
+    kind: UnitKind,
+    shot: bool,
+    across_river: bool,
+) {
+    if across_river {
+        let penalty = river_crossing_penalty_rules(off, faction, kind, shot);
+        if penalty != 0 {
+            b.add(RIVER_CROSSING_LABEL, -penalty);
+        }
     }
 }
 
@@ -491,6 +531,22 @@ pub fn walls_hp_with(level: u8, damage: i32, constantinople: bool) -> i32 {
     (walls_max_hp_with(level, constantinople) - damage).max(0)
 }
 
+/// The Walls bar of a city at era `level`, with `upgrades` stackable +10% `UpgradeWalls`
+/// fortifications (rules 106, #1010), and optional `constantinople` walls.
+pub fn walls_max_hp_upgraded(level: u8, upgrades: u8, constantinople: bool) -> i32 {
+    let base = walls_max_hp_with(level, constantinople);
+    if base == 0 || upgrades == 0 {
+        base
+    } else {
+        base * (100 + crate::data::WALL_UPGRADE_BONUS_PERCENT * i32::from(upgrades)) / 100
+    }
+}
+
+/// Remaining Walls bar with `upgrades` stackable fortifications and `damage` taken.
+pub fn walls_hp_upgraded(level: u8, upgrades: u8, damage: i32, constantinople: bool) -> i32 {
+    (walls_max_hp_upgraded(level, upgrades, constantinople) - damage).max(0)
+}
+
 /// The Walls of Constantinople's bar at Walls levels I to IX (rules 81, #487): level = Byzantium's
 /// era (Ancient I .. Future IX). Each is about what a strong army of that era (three shooters and
 /// three melee units with Siege) takes off in four turns, so a breach takes about 3 to 5 turns;
@@ -502,7 +558,7 @@ pub const CONSTANTINOPLE_WALLS_HP: [i32; 9] = [300, 350, 450, 550, 900, 1250, 17
 pub const CONSTANTINOPLE_WALLS_RECOVERY_PERCENT: i32 = 10;
 /// Turns without a hit on the city (`City::last_attacked_turn`) before the Walls of
 /// Constantinople start to recover.
-pub const CONSTANTINOPLE_WALLS_QUIET_TURNS: u32 = 2;
+pub const CONSTANTINOPLE_WALLS_QUIET_TURNS: u32 = 5;
 
 /// A city's whole front against an attacker whose hits take `wall_percent` off its Walls bar: the
 /// full-rate damage it takes to empty both the bar and the HP (`city_hit`). The AI's planning
@@ -525,6 +581,12 @@ pub fn front_damage_as_hp(damage: i32, hp: i32, walls_hp: i32, wall_percent: i32
 pub const WALLS_BASE_HP: i32 = 100;
 /// Walls bar added by each Upgrade Walls.
 pub const WALLS_HP_PER_LEVEL: i32 = 50;
+/// Passive HP regained each turn by damaged standing regular Walls once quiet (`WALLS_QUIET_TURNS`
+/// turns without a hit and no adjacent at-war military unit).
+pub const WALLS_REPAIR_PER_TURN: i32 = 20;
+/// Turns without a hit on the city (`City::last_attacked_turn`) before standing regular Walls
+/// begin passive repair.
+pub const WALLS_QUIET_TURNS: u32 = 5;
 
 /// Where one hit on a city lands ([`city_hit`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -600,6 +662,54 @@ fn promoted(b: &mut Breakdown, base: i32, level: u8) {
     let bonus = crate::rules::promotion::strength_bonus(base, level);
     if bonus != 0 {
         b.add(crate::rules::promotion::strength_label(level), bonus);
+    }
+}
+
+/// Add combat breakdown lines for an attacker's chosen A/B veteran specializations.
+#[allow(clippy::too_many_arguments)]
+pub fn add_attack_perk_bonuses(
+    b: &mut Breakdown,
+    off: FactionRuleSet,
+    faction: Faction,
+    made_by: Faction,
+    kind: UnitKind,
+    perks: &[VeteranPerk],
+    ranged: bool,
+    vs_city: bool,
+    target_wounded: bool,
+) {
+    if perks.is_empty() {
+        return;
+    }
+    let stats = data::unit_stats_made_by_rules(off, faction, made_by, kind);
+    let base = if ranged { stats.ranged } else { stats.strength };
+    for (label, bonus) in
+        crate::rules::promotion::attack_perk_bonuses(base, perks, ranged, vs_city, target_wounded)
+    {
+        b.add(label, bonus);
+    }
+}
+
+/// Add combat breakdown lines for a defender's chosen A/B veteran specializations.
+#[allow(clippy::too_many_arguments)]
+pub fn add_defense_perk_bonuses(
+    b: &mut Breakdown,
+    off: FactionRuleSet,
+    faction: Faction,
+    made_by: Faction,
+    kind: UnitKind,
+    perks: &[VeteranPerk],
+    terrain: Terrain,
+    in_city: bool,
+) {
+    if perks.is_empty() {
+        return;
+    }
+    let base = data::unit_stats_made_by_rules(off, faction, made_by, kind).strength;
+    for (label, bonus) in
+        crate::rules::promotion::defense_perk_bonuses(base, perks, terrain, in_city)
+    {
+        b.add(label, bonus);
     }
 }
 
@@ -698,7 +808,9 @@ pub fn unit_defense_strength_for_rules(
     if terrain_defense != 0 {
         b.add(format!("{terrain:?} terrain"), terrain_defense);
     }
-    b.add("Fortified", fortify);
+    if terrain.is_land() {
+        b.add("Fortified", fortify);
+    }
     if !data::ignores_wounds_rules(off, faction, kind) {
         wounded(&mut b, hp, UNIT_HP, 10);
     }

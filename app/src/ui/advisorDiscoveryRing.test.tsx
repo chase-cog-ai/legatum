@@ -33,6 +33,14 @@ it('rings the real Automate and production queue controls', () => {
   render(<CityPanel city={city} view={view} />);
   expect(targetElement({ kind: 'control', name: 'automate' })?.getAttribute('aria-label')).toBe(`Automate ${city.name}`);
   const item = city.detail!.options.find((o) => o.item.kind === 'Building')!.item;
+  // With a mouse there is no + Queue button: the lesson rings the card's Build, which Shift+click queues.
+  expect(targetElement({ kind: 'control', name: 'queueBuild', value: itemKey(item) })?.getAttribute('aria-label')).toMatch(/^Build /);
+});
+it('on a touch screen the queue lesson rings + Queue, not Build', () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), addEventListener: () => {}, removeEventListener: () => {} }));
+  const city = view.cities.find((c) => c.owner === view.me)!;
+  render(<CityPanel city={city} view={view} />);
+  const item = city.detail!.options.find((o) => o.item.kind === 'Building')!.item;
   expect(targetElement({ kind: 'control', name: 'queueBuild', value: itemKey(item) })?.getAttribute('aria-label')).toMatch(/^Queue /);
 });
 it('rings Heal and Auto-fire on real unit controls', () => {
@@ -79,6 +87,22 @@ it('rings the Pillage action button on UnitPanel when pillage is available', () 
   };
   render(<div className="unit-panel"><UnitPanel unit={unit} view={view} /></div>);
   expect(targetElement({ kind: 'control', name: 'pillage' })?.textContent).toContain('Pillage Farm');
+});
+
+it('rings the inline veteran promotion picker on UnitPanel when promotion_choices is available', () => {
+  const original = view.units.find((u) => u.owner === view.me)!;
+  const unit: UnitView = {
+    ...original,
+    kind: 'Spearman',
+    military: true,
+    xp: 15,
+    promotion_choices: ['Bulwark', 'Shock'],
+  };
+  render(<div className="unit-panel"><UnitPanel unit={unit} view={view} /></div>);
+  const el = targetElement({ kind: 'control', name: 'promote' });
+  expect(el?.getAttribute('data-testid')).toBe('veteran-promotion-picker');
+  expect(el?.textContent).toContain('Bulwark');
+  expect(el?.textContent).toContain('Shock');
 });
 
 it('rings the exact rival row named in the diplomacy lesson even when another met rival leads on VP', () => {

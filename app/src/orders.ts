@@ -12,9 +12,10 @@ import type {
   TechId,
   UnitId,
   UnitView,
+  VeteranPerk,
 } from './types';
 import { RULES, TECH_NAME, UNIT_NAME, itemName, sameItem } from './data';
-import { hexEq, toOffset } from './hex';
+import { hexEq, tileIndex, toOffset } from './hex';
 import { diplomaticCost, offerLabel, teamName, treatyLabel } from './diplomacy';
 import { ownerName } from './barbarians';
 import { empireOfPlayer, headNameIfMet, placeName } from './empires';
@@ -23,6 +24,7 @@ import { aircraftNeedingOrders, type Hold } from './airWing';
 import { isKnownOrderKind } from './orderDecoding';
 import { peaceScope, peaceScopeForAction } from './peaceScope';
 import { ageCards, paymentWords } from './ageCards';
+import { perkName } from './promotion';
 
 export const UNIT_ACTIONS = new Set<Order['type']>([
   'SetAutomation',
@@ -78,6 +80,17 @@ export function clearUnitOrder(orders: Order[], unit: UnitId): Order[] {
 
 export function pendingUnitOrder(orders: Order[], unit: UnitId): Order | undefined {
   return orders.find((o) => UNIT_ACTIONS.has(o.type) && orderUnit(o) === unit);
+}
+
+export type PromoteOrder = Extract<Order, { type: 'PromoteUnit' }>;
+
+/** Set or replace a unit's free-action veteran promotion without touching its normal turn action. */
+export function setPromoteOrder(orders: Order[], unit: UnitId, perk: VeteranPerk): Order[] {
+  return [...orders.filter((o) => !(o.type === 'PromoteUnit' && o.unit === unit)), { type: 'PromoteUnit', unit, perk }];
+}
+
+export function pendingPromoteOrder(orders: Order[], unit: UnitId): PromoteOrder | undefined {
+  return orders.find((o): o is PromoteOrder => o.type === 'PromoteUnit' && o.unit === unit);
 }
 
 export function setProductionQueue(orders: Order[], city: CityId, queue: ProductionItem[]): Order[] {
@@ -215,10 +228,16 @@ export function coord(h: { q: number; r: number }): string {
   return `${c},${r}`;
 }
 
-/** One sentence for a Fortify, Wait or Heal order, pending or standing: the unit card, the order list and the tile card all use it. */
+/** Scouts, civilians and units embarked on Coast can sleep but do not fortify. */
+export function canUnitFortify(view: PlayerView, unit: UnitView): boolean {
+  return unit.military && unit.kind !== 'Scout'
+    && view.tiles[tileIndex(unit.pos, view.width, view.height)]?.terrain !== 'Coast';
+}
+
+/** One sentence for a Fortify, Sleep or Heal order, pending or standing: the unit card, the order list and the tile card all use it. */
 export function sleepOrderText(unit: { military?: boolean; kind: string } | undefined, untilHealed: boolean): string {
   if (untilHealed) return 'Healing until full health, then asks for orders';
-  return unit?.military && unit.kind !== 'Scout' ? 'Fortified until woken' : 'Waiting until woken';
+  return unit?.military && unit.kind !== 'Scout' ? 'Fortified until woken' : 'Sleeping until woken';
 }
 
 /** A short human description of an order, for the pending orders list. */
@@ -300,6 +319,8 @@ export function describeOrder(o: Order, view: PlayerView): string {
       return `${unit(o.unit)}: upgrade`;
     case 'UpgradeSiege':
       return `${unit(o.unit)}: equip Siege`;
+    case 'PromoteUnit':
+      return `${unit(o.unit)}: promote (${perkName(o.perk)})`;
     case 'Raze':
       return `Raze ${city(o.city)}`;
     case 'Pillage': {

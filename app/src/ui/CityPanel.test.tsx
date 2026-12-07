@@ -18,6 +18,8 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // These tests drive the touch-screen + Queue buttons; the desktop Shift+click path has its own tests.
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} }));
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   useGame.setState(useGame.getInitialState(), true);
@@ -301,6 +303,45 @@ it('shows a damaged city healing 20 a turn, and says why when an enemy is adjace
   expect(container.querySelector('[data-testid="city-heal"]')!.classList.contains('paused')).toBe(true);
 });
 
+it('shows passive Walls repair status in the walls tooltip', async () => {
+  const { city, view } = await renderCity();
+  Object.assign(city, { walls: true, walls_level: 1, walls_hp: 60, walls_max_hp: 100 });
+  Object.assign(city.detail!, { walls_repair_in: 3, walls_repair_blocked: false });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  const wallsTip = () => container.querySelector('[data-testid="city-walls-bar"]')!.closest<HTMLElement>('.tip-trigger')!;
+  act(() => wallsTip().click());
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Repair starts in 3 turns.');
+
+  Object.assign(city.detail!, { walls_repair_in: 0, walls_repair_blocked: false });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Repairing +20 a turn.');
+
+  Object.assign(city.detail!, { walls_repair_in: 0, walls_repair_blocked: true });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Repair paused: an enemy military unit is next to the city.');
+});
+
+it('shows rebuild countdown and mending status for breached Walls of Constantinople without a 0/0 bar', async () => {
+  const { city, view } = await renderCity();
+  Object.assign(city, { walls: false, walls_level: 0, walls_hp: 0, walls_max_hp: 0, constantinople_walls: true });
+  Object.assign(city.detail!, { walls_repair_in: 4, walls_repair_blocked: false });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  const bar = container.querySelector('[data-testid="city-walls-bar"]')!;
+  expect(bar.textContent).toBe('Breached');
+  expect(bar.parentElement!.textContent).not.toContain('/0');
+  const wallsTip = bar.closest<HTMLElement>('.tip-trigger')!;
+  act(() => wallsTip.click());
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Rebuild starts in 4 turns.');
+
+  Object.assign(city.detail!, { walls_repair_in: 1 });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Rebuild starts next turn.');
+
+  Object.assign(city.detail!, { walls_repair_in: 0 });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(document.querySelector('.tip-bubble:not([hidden])')?.textContent).toContain('Rebuilding at 10% this turn.');
+});
+
 it('names what the next population unlocks on the growth bar, with a tooltip explaining why', async () => {
   const { city } = await renderCity();
   // Population 1: the core lists the Settler at 2.
@@ -425,6 +466,21 @@ it('Build replaces the current item; Queue and Shift+click append without spendi
     { kind: 'Unit', unit: 'Archer' }, { kind: 'Unit', unit: 'Scout' }, { kind: 'Unit', unit: 'Spearman' },
   ] });
   expect(client.debugState().cities[0].prod).toBe(before);
+});
+
+it('with a mouse, Shift+click Build queues: no + Queue buttons, a heading hint, and the card says Queued', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const { city } = await renderCity();
+  expect(container.querySelector('button.queue-add')).toBeNull();
+  expect(container.querySelector('[data-testid="queue-hint"]')?.textContent).toBe('Shift+click to queue');
+  const shift = (label: string) => act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
+    .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+  act(() => container.querySelector<HTMLButtonElement>('[aria-label="Build Spearman"]')!.click());
+  shift('Build Scout');
+  expect(useGame.getState().orders[0]).toEqual([{ type: 'SetProductionQueue', city: city.id, queue: [
+    { kind: 'Unit', unit: 'Spearman' }, { kind: 'Unit', unit: 'Scout' },
+  ] }]);
+  expect(container.querySelector('[data-item="u:Scout"] .prod-go')?.textContent).toContain('Queued #2');
 });
 
 it('memoizes speculative validation and keeps the city head to its Gold line', async () => {
@@ -585,7 +641,7 @@ it('shows banked progress on cards and in the city, and what stays banked when s
   // The resumed item leaves the Banked line while it is the pending build.
   expect(container.querySelector('[data-testid="city-banked"]')).toBeNull();
   // The rule is one hover away on the picker title.
-  expect(document.body.textContent).toContain('Its progress stays banked with it in this city and resumes when you build it again');
+  expect(document.body.textContent).toContain('its progress stays banked.');
 });
 
 it('counts repeats on the Queue button and the queue list, inserting no line and stacking no badges', async () => {
@@ -713,6 +769,21 @@ it('auto-selects the nearest unclaimed tile for non-resource terrain improvement
     expect(queued.queue[0]).toEqual({ kind: 'Improvement', improvement: 'Farm', tile: nearGrass });
     expect(queued.queue[1]).not.toEqual(queued.queue[0]);
   }
+});
+
+it('a Shift+click on an unplaced wonder with a full queue says Queue full and never opens the map', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const { client, city } = await greatWorkCity('India');
+  const view = client.view(0);
+  const wonderOpt = city.detail!.options.find((o) => o.item.kind === 'Wonder')!;
+  if (wonderOpt.item.kind !== 'Wonder') return;
+  const full = Array.from({ length: 50 }, () => ({ kind: 'Unit' as const, unit: 'Scout' as const }));
+  act(() => useGame.setState({ selection: { kind: 'city', id: city.id }, orders: [[{ type: 'SetProductionQueue', city: city.id, queue: full }]] }));
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  const card = container.querySelector<HTMLElement>(`.cp-great-works .production-choice[data-item^="w:${wonderOpt.item.building}:"]`)!;
+  act(() => card.querySelector<HTMLButtonElement>('button.prod')!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+  expect(useGame.getState().place ?? null).toBeNull();
+  expect(card.querySelector('.prod-go')!.textContent).toContain('Queue full');
 });
 
 it('keeps the city selected after placing a world wonder so Great Works stays visible', async () => {
@@ -912,10 +983,10 @@ it('the Raze confirm of a city holding a world wonder lists what burns, with the
   view.tiles[site] = { ...view.tiles[site], landmark: { building: 'MaribDam', city: city.id, of: 0 } };
   act(() => root.render(<CityPanel city={city} view={view} />));
   const idle = container.querySelector('[data-testid="city-raze"]')!.textContent!;
-  expect(idle).toContain('destroys the Marib Dam (−2 VP)');
+  expect(idle).toContain('destroys the Marib Dam (−1 VP)');
   act(() => container.querySelector<HTMLButtonElement>('[data-testid="city-raze"] button')!.click());
   const confirm = container.querySelector('[data-testid="raze-confirm"]')!;
-  expect([...confirm.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['the Marib Dam (−2 VP)', '2 buildings: Granary, Workshop']);
+  expect([...confirm.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['the Marib Dam (−1 VP)', '2 buildings: Granary, Workshop']);
   const confirmButton = [...confirm.querySelectorAll('button')].find((b) => b.textContent === 'Confirm Raze')!;
   expect(confirmButton.className).toContain('danger');
   expect(confirmButton.className).not.toBe([...confirm.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')!.className);

@@ -5,6 +5,7 @@
 import type { BuildingKind, Faction, PlayerId, PlayerView } from '../types';
 import { BUILDING_NAME, BUILDING_STATS, ERA_COUNT, FACTION_GOAL, GREAT_WORK_ICON, GREAT_WORKS, TECH_NAME, buildingIconName, effectiveTurnLimit, eraName, factionGoalVp, isGreatWork, theName } from '../data';
 import { UNMET_NAME, buildVpModel } from '../vpModel';
+import { TWO_VP_FROM_ERA } from '../ageCards';
 import { ageCards, cardStatus, priceLabel, scoresByItself, type AgeCardState } from './ageCardText';
 import { empireOfPlayer, UNKNOWN_EMPIRE, unmetTeam } from '../empires';
 import { distance } from '../hex';
@@ -94,9 +95,6 @@ export interface AgeBoard {
   paid: { age: string; name: string; vp: number; turn: number }[];
 }
 
-/** The Ages from which a card is worth 2 VP (core `objectives::TWO_VP_FROM_ERA`); the view gives each revealed card's own VP. */
-const TWO_VP_FROM_ERA = 6;
-
 /** An empire by name, or "Unknown empire" when this seat has not met it. */
 const metName = (view: PlayerView, id: PlayerId) => unmetTeam(view, view.players.find((p) => p.id === id)?.team ?? -1) ? UNKNOWN_EMPIRE : empireOfPlayer(view, id);
 /** A row's name in a sentence: "an unknown empire" for one you haven't met. */
@@ -116,6 +114,7 @@ export function trackFor(view: PlayerView): { track: TrackSpace[]; target: numbe
   const track: TrackSpace[] = Array.from({ length: target + 1 }, (_, vp) => ({ vp, pieces: [] }));
   for (const row of model.rows) {
     const space = track[Math.max(0, Math.min(target, row.vp))];
+    if (!space) continue;
     for (const m of row.members) space.pieces.push({ id: m.id, faction: m.faction, color: playerColor(m.id), name: m.unmet ? UNMET_NAME : empireOfPlayer(view, m.id), isMine: m.isMine, unmet: m.unmet });
   }
   return { track, target };
@@ -141,8 +140,9 @@ export function scoreCheckFor(view: PlayerView, era: number, first: PlayerId, be
       : `${you}: ${plural(mine.vp, 'VP', 'VP')}, ${ord(mine.rank)} of ${model.rows.length}.`;
     const top = model.rows.filter((r) => r.rank === 1);
     const next = model.rows.find((r) => r.rank > 1);
-    if (top.length === 1 && top[0] === mine) leader = next ? `${you === 'You' ? 'You lead' : 'Your team leads'} by ${plural(mine.vp - next.vp, 'VP', 'VP')}.` : '';
-    else leader = `${top.length > 1 ? 'Leaders' : 'Leader'}: ${and(top.map(rowName))}, ${plural(top[0].vp, 'VP', 'VP')}.`;
+    const firstTop = top[0];
+    if (top.length === 1 && firstTop === mine) leader = next ? `${you === 'You' ? 'You lead' : 'Your team leads'} by ${plural(mine.vp - next.vp, 'VP', 'VP')}.` : '';
+    else if (firstTop) leader = `${top.length > 1 ? 'Leaders' : 'Leader'}: ${and(top.map(rowName))}, ${plural(firstTop.vp, 'VP', 'VP')}.`;
   }
   const holding = model.holds[0];
   const hold = holding?.hold
@@ -240,21 +240,22 @@ function capitalLine(view: PlayerView, team: Set<PlayerId>): SheetLine {
     .filter((t) => t.from)
     .sort((a, b) => a.from!.d - b.from!.d);
   const near = targets[0];
-  const keep = held.length ? `Lose ${held.length === 1 ? held[0][1] : 'one'} and you lose its 1 VP.` : '';
+  const firstHeld = held[0];
+  const keep = firstHeld ? `Lose ${held.length === 1 ? firstHeld[1] : 'one'} and you lose its 1 VP.` : '';
   const detail = left === 0 ? (keep || 'You hold every rival capital.')
     : near ? `Nearest known: ${near.city.name} (${metName(view, near.city.original_capital_of!)}), ${plural(near.from!.d, 'tile')} from your city ${near.from!.name}.`
     : 'No rival capital on your map yet: explore to find them.';
   return { key: 'capitals', name: 'Rival capitals', terms: '1 VP each', boxes, how: left ? 'Take a rival’s original capital' : 'You hold them all', detail, open: left };
 }
 
-/** World wonders: 2 VP each while you hold its city. Your held ones, plus at most one open buildable slot until you complete your empire's wonder. */
+/** World wonders: 1 VP to the builder while holding its city. Your built wonder (if held), plus at most one open buildable slot until you complete your empire's wonder. */
 function wonderLine(view: PlayerView): SheetLine {
   const me = view.players.find((p) => p.id === view.me)!;
   const known = new Set(view.research.known);
   const landmarkOf = (b: BuildingKind) => view.tiles.find((t) => t.landmark?.building === b);
   const built = (b: BuildingKind) => !!landmarkOf(b) || !!view.great_works?.some((g) => g.completed === b) || view.cities.some((c) => c.great_works?.includes(b));
-  const heldVp = me.vp_sources.filter(([s]) => s.kind === 'GreatWork').length;
-  const heldKinds = view.tiles.filter((t) => t.landmark && isGreatWork(t.landmark.building) && t.owner === view.me).map((t) => t.landmark!.building);
+  const heldVp = me.vp_sources.filter(([s]) => s.kind === 'GreatWork').reduce((sum, [, vp]) => sum + vp, 0);
+  const heldKinds = view.tiles.filter((t) => t.landmark && isGreatWork(t.landmark.building) && t.owner === view.me && t.landmark.of === view.me).map((t) => t.landmark!.building);
   const ownWork = view.great_works?.find((g) => g.player === view.me);
   if (heldVp > heldKinds.length && ownWork?.completed && !heldKinds.includes(ownWork.completed)) heldKinds.push(ownWork.completed);
   const heldNames = heldKinds.map((b) => BUILDING_NAME[b]);
@@ -262,32 +263,37 @@ function wonderLine(view: PlayerView): SheetLine {
   const building = ownWork?.building && !ownBuilt ? ownWork : null;
   const open = ownBuilt ? [] : GREAT_WORKS.filter((b) => known.has(BUILDING_STATS[b].requires as never) && !built(b));
   const later = ownBuilt ? [] : GREAT_WORKS.filter((b) => !known.has(BUILDING_STATS[b].requires as never) && !built(b));
+  const firstOpen = open[0];
+  const firstLater = later[0];
   const openBox: Box | null = building
-    ? { state: 'open', span: 2, icon: buildingIconName(building.building!, me.faction), title: `${BUILDING_NAME[building.building!]}: under construction` }
-    : open.length === 1
-      ? { state: 'open', span: 2, icon: buildingIconName(open[0], me.faction), title: `${BUILDING_NAME[open[0]]}: nobody has built it yet` }
+    ? { state: 'open', span: 1, icon: buildingIconName(building.building!, me.faction), title: `${BUILDING_NAME[building.building!]}: under construction` }
+    : open.length === 1 && firstOpen
+      ? { state: 'open', span: 1, icon: buildingIconName(firstOpen, me.faction), title: `${BUILDING_NAME[firstOpen]}: nobody has built it yet` }
       : open.length > 1
-        ? { state: 'open', span: 2, icon: GREAT_WORK_ICON, title: `Your world wonder: build the ${or(open.map((b) => BUILDING_NAME[b]))} (one per empire)` }
+        ? { state: 'open', span: 1, icon: GREAT_WORK_ICON, title: `Your world wonder: build the ${or(open.map((b) => BUILDING_NAME[b]))} (one per empire)` }
         : null;
   const boxes: Box[] = [
     ...Array.from({ length: heldVp }, (_, i): Box => {
       const b = heldKinds[i];
-      return { state: 'held', span: 2, icon: b ? buildingIconName(b, me.faction) : GREAT_WORK_ICON, title: `${b ? BUILDING_NAME[b] : 'A world wonder'}: yours while you hold its city` };
+      return { state: 'held', span: 1, icon: b ? buildingIconName(b, me.faction) : GREAT_WORK_ICON, title: `${b ? BUILDING_NAME[b] : 'A world wonder'}: yours while you hold its city` };
     }),
     ...(openBox ? [openBox] : []),
   ];
-  const how = ownBuilt ? 'Capture a rival’s wonder'
+  const ownSurviving = ownWork?.completed ? !!landmarkOf(ownWork.completed) : false;
+  const how = ownBuilt ? (heldVp > 0 ? 'Hold your world wonder' : ownSurviving ? 'Retake your world wonder' : 'One world wonder per empire')
     : building ? `Building ${theName(BUILDING_NAME[building.building!])}${building.turns != null ? `: ${plural(building.turns, 'turn')} left` : ''}`
     : open.length ? `Build the ${or(open.slice(0, 2).map((b) => BUILDING_NAME[b]))}`
-    : later.length ? `Next: ${theName(BUILDING_NAME[later[0]])} (needs ${TECH_NAME[BUILDING_STATS[later[0]].requires as never]})`
+    : firstLater ? `Next: ${theName(BUILDING_NAME[firstLater])} (needs ${TECH_NAME[BUILDING_STATS[firstLater].requires as never]})`
     : 'Every world wonder is built';
-  const keep = heldNames.length ? `You hold the ${and(heldNames)}: lose its city and you lose its 2 VP.` : '';
+  const keep = heldNames.length ? `You hold the ${and(heldNames)}: lose its city and you lose its 1 VP.` : '';
   const detail = ownBuilt
-    ? (keep ? `${keep} Each empire may build only one; capture others for more VP.` : 'Each empire may build only one world wonder. Capture a wonder’s city to score 2 VP.')
+    ? (keep ? `${keep} Each empire may build only one; capturing a rival’s wonder denies their 1 VP.`
+      : ownSurviving ? 'Each empire may build only one world wonder. Retake your wonder’s city to restore its 1 VP; capturing a rival’s denies theirs.'
+      : 'Each empire may build only one world wonder. Capturing a rival’s wonder denies their 1 VP.')
     : (open.length || later.length)
-      ? (keep ? `${keep} You can still build one world wonder.` : 'Each empire may build one world wonder; only one of each exists. Whoever holds its city scores 2 VP.')
-      : (keep || 'Capture a wonder’s city to take its 2 VP.');
-  return { key: 'wonders', name: 'World wonders', terms: '2 VP each', boxes, how, detail, open: openBox ? 2 : 0 };
+      ? (keep ? `${keep} You can still build one world wonder.` : 'Each empire may build one world wonder; only one of each exists. Its builder scores 1 VP while holding it.')
+      : (keep || 'Every world wonder is built. Capturing a rival’s wonder denies their 1 VP.');
+  return { key: 'wonders', name: 'World wonders', terms: '1 VP', boxes, how, detail, open: openBox ? 1 : 0 };
 }
 
 /** Your faction goal (and any rival's held goal you hold). None for a faction without a goal. */

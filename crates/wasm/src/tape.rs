@@ -120,6 +120,7 @@ impl Tape {
                                     | "RangedAttack"
                                     | "UpgradeUnit"
                                     | "UpgradeSiege"
+                                    | "PromoteUnit"
                                     | "Pillage"
                                     | "AirStrike"
                                     | "Rebase"
@@ -481,6 +482,7 @@ mod tests {
                 kind: TreatyKind::Alliance,
                 gold: 0,
                 gold_per_turn: 0,
+                resources: Vec::new(),
             },
             Order::RespondToProposal {
                 proposal: ProposalId(4),
@@ -558,6 +560,10 @@ mod tests {
             },
             Order::UpgradeUnit { unit: UnitId(21) },
             Order::UpgradeSiege { unit: UnitId(22) },
+            Order::PromoteUnit {
+                unit: UnitId(31),
+                perk: legatum_core::VeteranPerk::Bulwark,
+            },
             Order::Pillage { unit: UnitId(30) },
             Order::AirStrike {
                 plane: UnitId(23),
@@ -590,7 +596,7 @@ mod tests {
         ]
     }
 
-    const ORDER_VARIANTS: usize = 35;
+    const ORDER_VARIANTS: usize = 36;
 
     fn variant_index(order: &Order) -> usize {
         match order {
@@ -629,6 +635,7 @@ mod tests {
             Order::BuyCity { .. } => 32,
             Order::Pillage { .. } => 33,
             Order::Coalition { .. } => 34,
+            Order::PromoteUnit { .. } => 35,
         }
     }
 

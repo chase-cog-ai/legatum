@@ -3193,6 +3193,7 @@ mod tests {
             bought: None,
             buildings: Default::default(),
             walls_level: 0,
+            walls_upgrades: 0,
             walls_damage: 0,
             hp: data::CITY_HP,
             tiles_claimed: 0,
@@ -3676,46 +3677,6 @@ mod tests {
         s.aircraft.clear();
         let view = legatum_core::player_view(&s, PlayerId(0));
         assert!(breach_orders(&view, &hard, city).is_none());
-    }
-
-    /// Gene `breach` in plain Hard, end to end through the live order path: the Bomber's
-    /// strike is the planner's (the air planner leaves that plane alone) and the Spearman
-    /// beside the city walks in the same turn.
-    #[test]
-    fn plain_hard_with_the_breach_gene_bombs_and_walks_in() {
-        use crate::Brain;
-        let (s, city, spearman, plane) = battered_with_bomber(60);
-        let at = s.cities[&city].pos;
-        let view = legatum_core::player_view(&s, PlayerId(0));
-        let faction = s.player(PlayerId(0)).faction;
-        let mut params = crate::AiParams::default();
-        params.decisions.breach = 100;
-        let mut brain = crate::ScriptedBrain::with_params(
-            faction,
-            7,
-            PlayerId(0),
-            legatum_core::AiDifficulty::Hard,
-            &params,
-        );
-        let orders = brain.orders(&view);
-        assert!(
-            orders.contains(&Order::AirStrike { plane, target: at }),
-            "{orders:?}"
-        );
-        assert!(
-            orders.contains(&Order::MoveUnit {
-                unit: spearman,
-                to: at
-            }),
-            "{orders:?}"
-        );
-        assert_eq!(
-            orders
-                .iter()
-                .filter(|o| matches!(o, Order::AirStrike { plane: p, .. } if *p == plane))
-                .count(),
-            1
-        );
     }
 
     #[test]

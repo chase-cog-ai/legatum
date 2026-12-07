@@ -92,6 +92,28 @@ it('names the tile an improvement was built on, by bearing, never coordinates', 
   expect(formatEvent({ type: 'ItemBought', city: 1, owner: 0, item, gold: 80 }, ctx).text).toMatch(/bought Mine, 1\u00a0tile\u00a0.* for 80 Gold/);
 });
 
+it('reports Walls fortification upgrades by upgrade count and distinguishes repair at the cap', () => {
+  const item: ProductionItem = { kind: 'Building', building: 'UpgradeWalls' };
+  const firstUpgradeCtx: ReportContext = {
+    ...ctx,
+    cityWallsLevel: () => 5,
+    cityWallsUpgrades: (_id, when) => (when === 'before' ? 0 : 1),
+  };
+  expect(formatEvent({ type: 'ProductionCompleted', city: 1, owner: 0, item }, firstUpgradeCtx).text)
+    .toBe('Tithe Station fortified its Walls (+10%)');
+  expect(formatEvent({ type: 'ItemBought', city: 1, owner: 0, item, gold: 480 }, firstUpgradeCtx).text)
+    .toBe('Tithe Station bought Upgrade Walls (+10%) for 480 Gold');
+  const repairCtx: ReportContext = {
+    ...ctx,
+    cityWallsLevel: () => 5,
+    cityWallsUpgrades: () => 5,
+  };
+  expect(formatEvent({ type: 'ProductionCompleted', city: 1, owner: 0, item }, repairCtx).text)
+    .toBe('Tithe Station repaired its Walls');
+  const wonder = formatEvent({ type: 'MegaprojectStarted', city: 1, owner: 0, building: 'MaribDam' }, ctx);
+  expect(wonder.details).toEqual(['Only one empire can complete this world wonder. Its builder scores +1 VP while holding it.']);
+});
+
 const battle: Event = {
   type: 'Battle',
   attacker: 7,
@@ -171,7 +193,7 @@ describe('Alliance reports', () => {
     const onYou = formatEvent(betrayed(2, 0), allianceCtx);
     expect(onYou.text).toBe("Team 2 betrayed you: you won't ally with them until turn 72");
     expect(onYou).toMatchObject({ category: 'diplomacy', tone: 'bad', empire: 2, weight: 2 });
-    expect(onYou.details).toEqual(["Leaving an Alliance within 10 turns of signing, or declaring war on an ally, is a betrayal: the betrayed team won't ally with the betrayer for 20 turns."]);
+    expect(onYou.details).toEqual(["Leaving an Alliance within 10 turns of signing, declaring war on an ally, or declaring war on an empire you owe Gold a turn to is a betrayal: the betrayed team won't ally with the betrayer for 20 turns."]);
     const byYou = formatEvent(betrayed(0, 2), allianceCtx);
     expect(byYou.text).toBe("You betrayed Team 2: Team 2 won't ally with you until turn 72");
     expect(byYou.tone).toBe('bad');
@@ -184,6 +206,21 @@ describe('Alliance reports', () => {
     const bought: Event = { type: 'TileBought', city: 1, owner: 0, tile: { q: 3, r: 2 }, gold: 40 };
     expect(formatEvent(bought, allianceCtx)).toMatchObject({ text: 'Tithe Station bought a tile for 40 Gold', category: 'economy', tone: 'neutral', at: { q: 3, r: 2 } });
     expect(formatEvent({ ...bought, owner: 2 }, allianceCtx).text).toBe("Hollow Crown's city Tithe Station bought a tile for 40 Gold");
+  });
+
+  it('tells the loser of a same-turn tile purchase who got the tile and the rule that decided it', () => {
+    const lost: Event = { type: 'TileBuyLost', city: 1, owner: 0, tile: { q: 3, r: 2 }, winner: 2, winner_city: 9, rule: 'Closer' };
+    expect(formatEvent(lost, allianceCtx)).toMatchObject({
+      text: 'Your tile purchase near Tithe Station failed: Hollow Crown bought it the same turn, and its city is closer.',
+      category: 'economy', tone: 'bad', weight: 2, at: { q: 3, r: 2 }, details: ['You keep your Gold and can buy another tile next turn.'],
+    });
+    expect(formatEvent({ ...lost, rule: 'Larger' }, allianceCtx).text).toMatch(/and its city is just as close but larger\.$/);
+    expect(formatEvent({ ...lost, rule: 'Older' }, allianceCtx).text).toMatch(/and its city is just as close and as large, but older\.$/);
+    expect(formatEvent({ ...lost, rule: 'Draw' }, allianceCtx).text).toMatch(/and a random draw broke an exact tie\.$/);
+    // A teammate's loss to you: third person for them, "your city" for you, no advice.
+    expect(formatEvent({ ...lost, owner: 1, winner: 0 }, allianceCtx)).toMatchObject({
+      text: expect.stringMatching(/tile purchase near Tithe Station failed: you bought it the same turn, and your city is closer\.$/), details: [],
+    });
   });
 });
 
@@ -296,6 +333,12 @@ describe('event formatting', () => {
     expect(result).toMatchObject({ category: 'orders', text: reason, tone: 'bad', weight: 2 });
   });
 
+  it('reports a pursued civilian sheltering in a city as the order result', () => {
+    const reason = 'The Swiss Settler took shelter in a city before your Spearman reached it.';
+    const result = formatEvent({ type: 'MoveBlocked', unit: 7, owner: 0, at: { q: 1, r: 1 }, toward: { q: 2, r: 1 }, reason }, ctx);
+    expect(result).toMatchObject({ category: 'orders', text: reason, tone: 'bad', weight: 2 });
+  });
+
   it('G2: a move onto a unit of a team at Peace is an Orders headline naming it, never hidden movement', () => {
     const l = formatEvent({ type: 'MoveBlocked', unit: 7, owner: 0, at: { q: 1, r: 1 }, toward: { q: 2, r: 1 },
       reason: `${PEACE_BLOCK_PREFIX}Saint Veyra's Scout` }, ctx);
@@ -370,7 +413,7 @@ describe('event formatting', () => {
     expect(l.text).toBe("Your Spearman attacked Hollow Crown's Scout at this tile: defender −55 health, attacker −12 health. The defender was destroyed.");
     expect(l.hp).toEqual([{ text: '−55 health', tone: 'good' }, { text: '−12 health', tone: 'bad' }]);
     expect(l.details[0]).toBe('Strength 20 (Spearman 20) vs 8 (Scout 5, Hills terrain +5, Wounded −2)');
-    expect(l.details[1]).toContain('Dealt 55 (roll 104%), took 12 (roll 96%)');
+    expect(l.details[1]).toContain('Dealt 55, took 12.');
     expect(l.tone).toBe('good');
     expect(l.weight).toBe(2);
     expect(l.at).toEqual({ q: 3, r: 1 });

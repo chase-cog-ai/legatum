@@ -445,6 +445,8 @@ fn ui_rules_match_core() {
         "maxWallTier": data::MAX_WALL_TIER,
         "wallsBaseHp": legatum_core::combat::WALLS_BASE_HP,
         "wallsHpPerLevel": legatum_core::combat::WALLS_HP_PER_LEVEL,
+        "wallsRepairPerTurn": legatum_core::combat::WALLS_REPAIR_PER_TURN,
+        "wallsQuietTurns": legatum_core::combat::WALLS_QUIET_TURNS,
         "constantinopleWallsHp": legatum_core::combat::CONSTANTINOPLE_WALLS_HP,
         "constantinopleWallsRecoveryPercent": legatum_core::combat::CONSTANTINOPLE_WALLS_RECOVERY_PERCENT,
         "constantinopleWallsQuietTurns": legatum_core::combat::CONSTANTINOPLE_WALLS_QUIET_TURNS,
@@ -531,6 +533,21 @@ fn ui_rules_match_core() {
             "spartaMaxLevel": promotion::SPARTA_MAX_LEVEL,
             "spartaXpPercent": 150,
             "strengthPercent": data::PROMOTION_STRENGTH_PERCENT,
+            "maxVeteranTiers": promotion::MAX_VETERAN_TIERS,
+            "healHp": promotion::PROMOTION_HEAL_HP,
+            "perks": promotion::ALL_PERKS
+                .iter()
+                .map(|&perk| {
+                    let key = serde_json::to_value(perk).unwrap().as_str().unwrap().to_string();
+                    (
+                        key,
+                        json!({
+                            "name": promotion::perk_name(perk),
+                            "summary": promotion::perk_summary(perk),
+                        }),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
             "meleeXp": data::XP_MELEE_BONUS,
             "rangedXp": data::XP_RANGED_BONUS,
             "initiatorXp": data::XP_INITIATOR_BONUS,

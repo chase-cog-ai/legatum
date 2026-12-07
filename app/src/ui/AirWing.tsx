@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import { useGame } from '../store';
+import { isReadOnlyObserver, useGame } from '../store';
 import { AIR_ORDERS, clearAirOrder, describeOrder, errorsWhere, setAirOrder } from '../orders';
 import { RULES, UNIT_NAME, itemName, siegeBonusOf, unitStatsFor } from '../data';
 import { distance, hexEq } from '../hex';
@@ -23,6 +23,7 @@ function upgradeEffect(to: UnitKind): string {
   }
 }
 import { Amounts } from './Amounts';
+import { forecastWinLabel } from './forecastWarnings';
 import { Bar, Icon, Tip } from './index';
 import { Action, UnitBadge } from './UnitAction';
 import { PromotionLine } from './UnitPanel';
@@ -60,10 +61,24 @@ const revealPicker = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: '
  * (lit tiles on the map), keeping a Fighter on guard, and a rebase to another city of yours with room. One order per aircraft per turn; a
  * Fighter that strikes has used its turn and does not intercept.
  */
+/** What a strike that lands does, for the target picker: a certain result named as the card names it ("Drops it to 0
+ * health" at a city), else the damage, with a walled city's Walls apart from its health. */
+export function strikeOutcome(f: BattleForecast, city: boolean): string {
+  if (f.win_chance >= 100) {
+    const label = forecastWinLabel(f, city, true, true);
+    return label === 'destroy it' ? 'Destroys it' : label === 'destroy the garrison' ? 'Destroys the garrison' : 'Drops it to 0 health';
+  }
+  const walls = city ? Math.min(f.walls?.expected_damage ?? 0, f.expected_damage_to_defender) : 0;
+  const health = f.expected_damage_to_defender - walls;
+  if (walls === 0 && health <= 0) return 'No damage';
+  return [walls > 0 ? `−${walls} Walls` : null, health > 0 ? `−${health} ${city ? 'city health' : 'health'}` : null]
+    .filter(Boolean).join(' · ');
+}
+
 export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerView; planeId: number }) {
   const { scroll, overflow } = useScrollHint();
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [planeId, scroll]);
-  const observerActive = useGame((s) => s.observer.active);
+  const observerActive = useGame(isReadOnlyObserver);
   const planes = (view.aircraft ?? []).filter((a) => a.city === city.id && (observerActive || a.owner === view.me) && a.id === planeId);
   const orders = useGame((s) => s.orders[s.seat]) ?? [];
   const errors = useGame((s) => s.errors[s.seat]) ?? [];
@@ -74,10 +89,10 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
   const air = useGame((s) => s.air);
   const held = useGame((s) => s.airHeld[view.me]);
   const acceptedOrders = orders.filter((_, index) => !errors.some((error) => error.index === index));
-  if (!planes.length) return null;
+  const plane = planes[0];
+  if (!plane) return null;
   const setAir = (plane: number | null, what: AirPick | null, hover: Hex | null = null) => useGame.getState().set({ air: { plane, what, hover } });
   const ring = (at: Hex | null) => { const s = useGame.getState(); s.set({ air: { ...s.air, hover: at } }); };
-  const plane = planes[0];
   const faction = view.players.find((p) => p.id === plane.owner)?.faction;
   const order = (o: Order) => { editOrders((ord) => setAirOrder(ord, o), 'commit'); setAir(null, null); };
   const cancel = (id: number) => editOrders((ord) => clearAirOrder(ord, id));
@@ -139,7 +154,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
     : state.kind === 'guard' && unanswered ? `Needs orders · on guard over ${guardRange(plane.kind)} tiles around ${city.name}`
     : state.kind === 'idle' && unanswered ? `Needs orders · ${state.peaceful.length ? headline : unlimited ? 'no visible targets' : `no targets within ${range} tiles`}`
     : headline;
-  const stats = unitStatsFor(view.players.find((p) => p.id === plane.owner)!.faction, plane.kind);
+  const stats = unitStatsFor(faction ?? 'India', plane.kind);
   const beforeUpgrade = pendingSpend(view, orders, errors).available({ type: 'UpgradeAircraft', plane: plane.id });
   // One row per line it can upgrade along (a Biplane: Fighter or Bomber, the player's choice). The new form's resource is a
   // supply it keeps using, not part of the price: the price is Gold, and a refusal says which need is short.
@@ -236,8 +251,8 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
                 <span className="muted air-where">{distance(t.at, city.pos)} tiles {bearing(city.pos, t.at)}</span>
                 <span className="air-forecast">{t.peace ? 'At Peace: Declare War and strike'
                   : !t.forecast ? 'War declared this turn: the strike happens once the war begins'
-                  : t.forecast.air_defence ? <>Air Defence meets it and the strike does not land: <Amounts text={`about −${t.forecast.air_defence.expected_damage_to_attacker} health`} /> to your {name}{t.forecast.air_defence.loss_chance > 0 ? ` · ${t.forecast.air_defence.loss_chance}% to lose it` : ''} · its strength {t.forecast.air_defence.interceptor_strength} against your {t.forecast.air_defence.striker_strength}</>
-                  : t.forecast.win_chance >= 100 ? 'Destroys it' : <><Amounts text={`about −${t.forecast.expected_damage_to_defender} health`} />{t.forecast.win_chance > 0 ? ` · ${t.forecast.win_chance}% to destroy it` : ''}{t.forecast.city_hp_percent != null ? ` · ${name}s deal ${t.forecast.city_hp_percent}% damage to city health` : ''}</>}</span>
+                  : t.forecast.air_defence ? <>Air Defence stops the strike: your {name} loses <Amounts text={`${t.forecast.air_defence.expected_damage_to_attacker} health`} />{t.forecast.air_defence.loss_chance > 0 ? ' and is destroyed' : ''} · its strength {t.forecast.air_defence.interceptor_strength} against your {t.forecast.air_defence.striker_strength}</>
+                  : <><Amounts text={strikeOutcome(t.forecast, view.cities.some((c) => hexEq(c.pos, t.at)))} />{t.forecast.win_chance < 100 && t.forecast.city_hp_percent != null ? ` · ${name}s deal ${t.forecast.city_hp_percent}% damage to city health` : ''}</>}</span>
               </button>
             </li>);
         })()}

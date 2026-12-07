@@ -15,7 +15,7 @@ export interface ResourceInfo {
   revealedBy: TechId | null;
 }
 
-export const RESOURCES: Resource[] = ['Wheat', 'Cattle', 'Stone', 'Copper', 'Iron', 'Niter', 'Coal', 'Oil', 'Silicon'];
+export const RESOURCES: Resource[] = ['Wheat', 'Cattle', 'Stone', 'Copper', 'Fish', 'Iron', 'Niter', 'Coal', 'Oil', 'Silicon'];
 /** The strategic resources in era order (core `Resource::STRATEGIC`). */
 export const STRATEGIC_RESOURCES = RULES.supply.strategic as unknown as Resource[];
 /** Strategic resources begin in the Classical era; Ancient has no supply requirement. */
@@ -90,8 +90,11 @@ export const withArticle = (name: string): string => `${/^[AEIOU]/.test(name) ? 
 /** The improvement a deposit of this resource takes, named by the data ("Mine", "Oil Well"; core `improvements::kind_for`). */
 const worksName = (r: Resource): string => IMPROVEMENT_INFO[improvementKindFor(r)].name;
 
-/** The same with its article: "a Mine", "an Oil Well". */
-export const aWorks = (r: Resource): string => withArticle(worksName(r));
+/** The same with its article: "a Mine", "an Oil Well", or "Fishing Boats". */
+export const aWorks = (r: Resource): string => {
+  const name = worksName(r);
+  return name.endsWith('s') ? name : withArticle(name);
+};
 
 /**
  * The fix for a shortage, said the same way everywhere (core `fix_clause`): "Bring another Iron deposit
@@ -222,7 +225,7 @@ const ZERO: Yields = { food: 0, production: 0, gold: 0, science: 0 };
 /** A resource's worked-tile bonus (the view only lists resources the viewer knows). */
 const resourceBonus = (r: Resource | null | undefined): Yields => (r ? RESOURCE_INFO[r].bonus : ZERO);
 
-/** An improved resource's bonus, with the upgrade's extra yield and Railways Mine bonus when applicable. */
+/** An improved resource's bonus, with the upgrade's extra yield and Steam Power's Mine bonus when applicable. */
 function improvedTileBonus(r: Resource, upgraded: boolean, railways = false): Yields {
   const b = resourceBonus(r), up = upgraded ? improvementUpgradeYields(r) : ZERO;
   const rails = railways && improvementRailwaysBonus(r) ? 1 : 0;
@@ -241,18 +244,19 @@ export function improvedTerrainBonus(kind: ImprovementKind, upgraded: boolean, _
  * The Yields overlay and the tile card both read this, so the glance and the detail agree. For Egypt
  * that is the Nile's +50% Food and no Production.
  */
-export function tileYields(faction: Faction, tile: Pick<TileView, 'terrain' | 'resource' | 'improvement' | 'landmark'>): Yields {
+export function tileYields(faction: Faction, tile: Pick<TileView, 'terrain' | 'resource' | 'improvement' | 'landmark' | 'river'>): Yields {
   if (tile.landmark) return { food: 0, production: 0, gold: 0, science: 0 };
   if (!tile.terrain) return ZERO;
-  // An improvement yields its bonus once built and not pillaged (plus upgrade and Railways on Mines).
+  // An improvement yields its bonus once built and not pillaged (plus upgrade and Steam Power on Mines).
   const t = terrainYields(faction, tile.terrain);
+  const riverFood = tile.river && tile.terrain !== 'Ocean' && tile.terrain !== 'Coast' && tile.terrain !== 'Mountains' ? 1 : 0;
   const imp = tile.improvement;
   const b = !imp || imp.pillaged
     ? ZERO
     : tile.resource && imp.kind === improvementKindFor(tile.resource)
       ? improvedTileBonus(tile.resource, !!imp.upgraded, !!imp.railways)
       : improvedTerrainBonus(imp.kind, !!imp.upgraded, !!imp.railways);
-  return nileYields(faction, { food: t.food + b.food, production: t.production + b.production, gold: t.gold + b.gold, science: t.science + b.science });
+  return nileYields(faction, { food: t.food + riverFood + b.food, production: t.production + b.production, gold: t.gold + b.gold, science: t.science + b.science });
 }
 
 /** The Nile (core `economy::nile`): Egypt's Food gains 50% and it has no Production. Other factions' yields pass through. */

@@ -4,13 +4,14 @@
 // terrain shows through their edges; the map clips the scene to its own hex.
 import type { Rect } from './compass';
 import type { LookId } from '../brand/look';
-import type { ImprovementKind, PlayerView } from '../types';
+import type { ImprovementKind, PlayerView, Terrain } from '../types';
 import { centerX, centerY, CITY_UNIT_DROP, HEX_SIZE, STACK_LIFT, tokenHalf } from './grid';
 import { tileIndex } from '../hex';
 import type { Camera } from './render';
 import { improvementWorldScale } from './worldScale';
 import { improvementGroundTexture } from './groundTerrain';
 import { millPiecesReady } from './millPieces';
+import { minePiecesReady } from './minePieces';
 import { isOrganic } from './terrainVariant';
 
 const ART_MIN = 22;
@@ -28,6 +29,7 @@ export function improvementStem(kind: ImprovementKind, upgraded: boolean): strin
     case 'Mine': return upgraded ? 'deep-mine' : 'mine';
     case 'LumberMill': return 'lumber-mill';
     case 'Aquaculture': return 'aquaculture';
+    case 'FishingBoats': return upgraded ? 'aquaculture' : 'fishing-boats';
     case 'SaltpetreWorks': return 'saltpetre-works';
     case 'OilWell': return 'oil-well';
     case 'QuartzMine': return 'quartz-mine';
@@ -106,13 +108,16 @@ export function onImprovementArtLoad(cb: () => void): () => void {
  * and keeps the disc, so the scorch mark still has something to sit on; so does a Farm whose field
  * texture has not loaded.
  */
-export function fieldsOnly(kind: ImprovementKind, pillaged: boolean, upgraded = false, forest = true): boolean {
+export function fieldsOnly(kind: ImprovementKind, pillaged: boolean, upgraded = false, terrain?: Terrain | null): boolean {
   // Until (or unless) the art has loaded the terrain cannot paint it, so the disc stays.
   if (pillaged) return false;
   if (kind === 'Farm') return !!improvementGroundTexture(upgraded ? 'irrigated-farm' : 'farm');
   // A Lumber Mill is drawn into the forest itself (sawmill and log stacks among the trees, `millPieces.ts`).
   // The forest pass that draws it runs only on the organic terrain (not with `?terrain=current` or `?organic=0`).
-  if (kind === 'LumberMill') return forest && millPiecesReady() && isOrganic();
+  if (kind === 'LumberMill') return terrain === 'Forest' && millPiecesReady() && isOrganic();
+  // A Mine on Hills is drawn into its hills (a small working and spoil heaps, `minePieces.ts`); a Deep Mine keeps its disc
+  // until it has pieces of its own.
+  if (kind === 'Mine') return !upgraded && terrain === 'Hills' && minePiecesReady() && isOrganic();
   return false;
 }
 
@@ -122,7 +127,7 @@ export function hasPaintedImprovementArt(kind: ImprovementKind, upgraded = false
 }
 
 export function missingImprovementArt(): string[] {
-  return ['farm', 'irrigated-farm', 'pasture', 'ranch', 'quarry', 'deep-quarry', 'mine', 'deep-mine', 'lumber-mill', 'aquaculture', 'saltpetre-works', 'oil-well', 'quartz-mine']
+  return ['farm', 'irrigated-farm', 'pasture', 'ranch', 'quarry', 'deep-quarry', 'mine', 'deep-mine', 'lumber-mill', 'aquaculture', 'fishing-boats', 'saltpetre-works', 'oil-well', 'quartz-mine']
     .filter((stem) => !urls.has(stem) || !urls.has(`${stem}-128`) || !urls.has(`${stem}-64`));
 }
 
@@ -324,7 +329,7 @@ export function drawImprovements(ctx: CanvasRenderingContext2D, view: PlayerView
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   for (let i = 0; i < view.tiles.length; i++) {
     const t = view.tiles[i], imp = t.improvement;
-    if (!imp || !t.explored || fieldsOnly(imp.kind, !!imp.pillaged, !!imp.upgraded, t.terrain === 'Forest')) continue;
+    if (!imp || !t.explored || fieldsOnly(imp.kind, !!imp.pillaged, !!imp.upgraded, t.terrain)) continue;
     const x = (centerX(i, W) - cam.x) * cam.zoom + width / 2;
     const y = (centerY(i, W) - cam.y) * cam.zoom + height / 2;
     if (x < -r * 2 || x > width + r * 2 || y < -r * 2 || y > height + r * 2) continue;

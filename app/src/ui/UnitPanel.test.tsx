@@ -408,7 +408,7 @@ it('civilians say Wait while a Scout leads with Auto-explore and a Settler with 
     const primaries = [...container.querySelectorAll('.actions .act-wrap.primary')].map((el) => el.textContent);
     expect(primaries).toHaveLength(1);
     expect(primaries[0]).toMatch(kind === 'Scout' ? /^Auto-explore/ : /^Found City/);
-    expect([...container.querySelectorAll<HTMLButtonElement>('button.act')].some((b) => b.textContent?.startsWith('Wait'))).toBe(true);
+    expect([...container.querySelectorAll<HTMLButtonElement>('button.act')].some((b) => b.textContent?.startsWith('Sleep'))).toBe(true);
   }
 });
 
@@ -640,5 +640,30 @@ it('shows Harrying on pre-Modern mounted unit cards and descriptions, never on f
     expect(container.querySelector('[data-testid="harrying-note"]')).toBeNull();
     expect(UNIT_STATS[kind].blurb).not.toMatch(/Harrying/i);
   }
+});
+
+it('shows inline A/B veteran promotion picker with instant heal and queues PromoteUnit', async () => {
+  const { view, unit, client } = await spearman({ tech: false, owned: true, gold: 100 });
+  unit.hp = 72;
+  unit.level = 2;
+  unit.xp = 50;
+  unit.promotions = ['Bulwark'];
+  unit.promotion_choices = ['HoldTheLine', 'Breacher'];
+  useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0, selection: { kind: 'unit', id: unit.id } });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+
+  // Chosen perk pill renders under rank.
+  expect(container.querySelector('[data-testid="unit-veteran-perks"]')?.textContent).toContain('Bulwark');
+
+  // Inline A/B picker shows Tier 2, +20 health, and both binary choices.
+  const picker = container.querySelector('[data-testid="veteran-promotion-picker"]');
+  expect(picker?.textContent).toContain('Promotion · Tier 2');
+  expect(picker?.textContent).toContain('+20 health');
+  const choiceB = container.querySelector<HTMLButtonElement>('[data-testid="promote-choice-Breacher"]')!;
+  expect(choiceB.textContent).toContain('Breacher');
+  expect(choiceB.textContent).toContain('+20% attack vs cities');
+
+  act(() => choiceB.click());
+  expect(useGame.getState().orders[0]).toContainEqual({ type: 'PromoteUnit', unit: unit.id, perk: 'Breacher' });
 });
 

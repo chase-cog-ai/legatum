@@ -3,7 +3,7 @@ import { RESOURCE_INFO, fixClause, idleCountText, idleEntries, withThe } from '.
 import { WONDER_INFO, wonderBonusSentence } from './wonders';
 import { diplomaticTeams, offerLabel } from './diplomacy';
 import { ALLIANCE_SHARES, allianceTerms } from './treaties';
-import { ruinText } from './celebrate/moments';
+import { ruinText, TILE_BUY_LOST_NEXT, tileBuyLostReason } from './celebrate/moments';
 import { STOP_REASON } from './automation';
 // Turn report: events -> human-readable lines, grouped and filterable. Battles are explained
 // with the numbers that decided them (pillar 5: no hidden math).
@@ -12,12 +12,12 @@ import type { Breakdown, CityView, Event, Faction, Hex, PlayerId, PlayerView, Pr
 import { techCardUnlocks, techUnlockSummary } from './ui/techCardUnlocks';
 import { eraName } from './ui/eraResearch';
 import { cardName, nextPriceLine } from './ageCards';
-import { CITY_HEAL, CITY_HP, cityCanFire } from './combat';
-import { ageName, BUILDING_NAME, unitIconName, FACTION_GOAL, RULES, TECH_NAME, CAPTURE_RESISTANCE_TURNS, eraScaled, factionGoalRule, UNIT_NAME, itemName, pluralUnit, wallLevelLabel, wallsUpgradeName, theName } from './data';
+import { CITY_HEAL, CITY_HP, CONSTANTINOPLE_WALLS_QUIET_TURNS, CONSTANTINOPLE_WALLS_RECOVERY_PERCENT, WALLS_QUIET_TURNS, WALLS_REPAIR_PER_TURN, cityCanFire } from './combat';
+import { ageName, BUILDING_NAME, unitIconName, FACTION_GOAL, RULES, TECH_NAME, CAPTURE_RESISTANCE_TURNS, eraScaled, factionGoalRule, UNIT_NAME, itemName, pluralUnit, wallsUpgradeName, WALL_UPGRADE_BONUS_PERCENT, theName } from './data';
 import { newlyPayable, priceForVp } from './eraObjectives';
 import { bearing, empireNameOf, empireOfPlayer, empireTitle, PEOPLE_NAME, placeName, UNKNOWN_EMPIRE, unmetPlayer, unmetTeam } from './empires';
 import { CAMP_CLEAR_GOLD, isBarbarian } from './barbarians';
-import { STRENGTH_PERCENT } from './promotion';
+import { STRENGTH_PERCENT, perkName, perkSummary } from './promotion';
 import { distance, hexEq } from './hex';
 import { releasedGarrison } from './releasedGarrison';
 import { sakokuTarget } from './sakoku';
@@ -158,6 +158,8 @@ export interface ReportContext {
   cityHpBefore?(id: number): number | null;
   /** A city's Walls level before and after the turn that resolved, when the views are known. */
   cityWallsLevel?(id: number, when: 'before' | 'after'): number | null;
+  /** A city's Walls upgrade count (0..5) before and after the turn that resolved, when the views are known. */
+  cityWallsUpgrades?(id: number, when: 'before' | 'after'): number | null;
   /** A known city's tile by its name, for core reasons that name the city ("Hymnal can no longer…"). */
   cityNamed?(name: string): Hex | null;
   /** Where one of your idle buildings or units short of this resource is (the first in the supply's list), for "Show on map". */
@@ -223,6 +225,10 @@ export function contextFromViews(before: PlayerView | null, after: PlayerView): 
     cityWallsLevel: (id, when) => {
       const c = (when === 'before' ? before : after)?.cities.find((x) => x.id === id);
       return c ? c.walls_level ?? Number(c.walls) : null;
+    },
+    cityWallsUpgrades: (id, when) => {
+      const c = (when === 'before' ? before : after)?.cities.find((x) => x.id === id);
+      return c ? c.walls_upgrades ?? 0 : null;
     },
     cityNamed: (name) => [...cities.values()].find((c) => c.name === name)?.pos ?? null,
     idleSupplyAt: (resource) => {
@@ -392,9 +398,32 @@ export function cityStrengthRule(city: Pick<CityView, 'walls'>, faction?: Factio
 }
 
 export const CITY_HEAL_RULE = `A city regains ${CITY_HEAL} health at the end of each turn, unless it took damage that turn or an enemy military unit is next to it. Empty to full takes ${CITY_HP / CITY_HEAL} turns.`;
-/** The Walls bar, in the board-game voice: the short rule (the Guide has the rest). */
-/** The Walls bar's rule, naming the build item the player actually sees (Rome's "Repair Castrum", UI review PR 212). */
-export const wallsBarRule = (repairItem = 'Upgrade Walls'): string => `Hits land on the Walls first. Walls never heal; ${repairItem} repairs them.`;
+/** The Walls bar's rule and live repair status, naming the build item the player actually sees (Rome's "Repair Castrum", UI review PR 212). */
+export function wallsBarRule(repairItem = 'Upgrade Walls', city?: CityView): string {
+  const constantinople = Boolean(city?.constantinople_walls);
+  const base = constantinople
+    ? `Hits land on the Walls first. The Walls of Constantinople mend ${CONSTANTINOPLE_WALLS_RECOVERY_PERCENT}% of the full bar a turn after ${CONSTANTINOPLE_WALLS_QUIET_TURNS} quiet turns, even from a breach.`
+    : `Hits land on the Walls first. Standing Walls repair +${WALLS_REPAIR_PER_TURN} a turn after ${WALLS_QUIET_TURNS} quiet turns with no enemy military unit next to the city; ${repairItem} repairs them right away. Broken Walls never regrow.`;
+  const d = city?.detail;
+  const breachedConstantinople = constantinople && (city?.walls_max_hp ?? 0) === 0;
+  const damaged = city && (city.walls_max_hp ?? 0) > 0 && (city.walls_hp ?? 0) < (city.walls_max_hp ?? 0);
+  if (!d || (!damaged && !breachedConstantinople)) return base;
+  if (d.walls_repair_blocked) return `${base} Repair paused: an enemy military unit is next to the city.`;
+  if (d.walls_repair_in === 0) {
+    if (breachedConstantinople) {
+      return `${base} Rebuilding at ${CONSTANTINOPLE_WALLS_RECOVERY_PERCENT}% this turn.`;
+    }
+    const rate = constantinople
+      ? Math.floor(((city.walls_max_hp ?? 0) * CONSTANTINOPLE_WALLS_RECOVERY_PERCENT) / 100)
+      : WALLS_REPAIR_PER_TURN;
+    return `${base} ${constantinople ? 'Mending' : 'Repairing'} +${rate} a turn.`;
+  }
+  if (typeof d.walls_repair_in === 'number' && d.walls_repair_in > 0) {
+    const verb = breachedConstantinople ? 'Rebuild' : 'Repair';
+    return `${base} ${verb} starts ${d.walls_repair_in === 1 ? 'next turn' : `in ${d.walls_repair_in} turns`}.`;
+  }
+  return base;
+}
 export const WALLS_UNDER_ATTACK_NOTE = "Not while the city is under attack. Production waits.";
 
 /**
@@ -452,7 +481,7 @@ function cityShotLine(e: Battle, city: number, ctx: ReportContext, mine: Mine): 
     players: [e.attacker_owner, d.owner],
     details: [
       `Strength ${formatBreakdown(e.attacker_strength)} vs ${formatBreakdown(e.defender_strength)}`,
-      `Dealt ${e.damage_to_defender} damage (roll ${e.attacker_roll}%). The target couldn't hit back.`,
+      `Dealt ${e.damage_to_defender} damage. The target couldn't hit back.`,
       CITY_STRIKE_RULE,
     ],
     weight: mine(e.attacker_owner) || mine(d.owner) ? 2 : 1,
@@ -516,8 +545,8 @@ function battleLine(e: Battle, ctx: ReportContext, mine: Mine): ReportLine {
   const toAtk = hpLoss(e.damage_to_attacker, e.attacker_owner, d.owner, mine);
   const details = [`Strength ${formatBreakdown(e.attacker_strength)} vs ${formatBreakdown(e.defender_strength)}`,
     e.ranged
-      ? `Dealt ${e.damage_to_defender} damage (roll ${e.attacker_roll}%). A ranged attack, so the target couldn't hit back.`
-      : `Dealt ${e.damage_to_defender} (roll ${e.attacker_roll}%), took ${e.damage_to_attacker} (roll ${e.defender_roll}%).`];
+      ? `Dealt ${e.damage_to_defender} damage. A ranged attack, so the target couldn't hit back.`
+      : `Dealt ${e.damage_to_defender}, took ${e.damage_to_attacker}.`];
   if (e.meeting) details.push('Both units were moving and met head-on, so neither got a terrain or fortify bonus.');
   const involved = mine(e.attacker_owner) || mine(d.owner);
   const base = {
@@ -847,7 +876,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
       const them = b.by === ctx.teamId ? 'you' : 'them';
       return diplomacyLine(`${cap(sideName(b.by))} betrayed ${sideName(b.against)}: ${sideName(b.against)} won't ally with ${them} until turn ${b.until}`, {
         weight: 2,
-        details: [`Leaving an Alliance within ${terms.protectedTurns} turns of signing, or declaring war on an ally, is a betrayal: the betrayed team won't ally with the betrayer for ${b.until - b.turn} turns.`],
+        details: [`Leaving an Alliance within ${terms.protectedTurns} turns of signing, declaring war on an ally, or declaring war on an empire you owe Gold a turn to is a betrayal: the betrayed team won't ally with the betrayer for ${b.until - b.turn} turns.`],
         // Betrayed, you lost an ally; betraying, you're shut out of an Alliance with them. Both cost you.
         tone: b.against === ctx.teamId || b.by === ctx.teamId ? 'bad' : 'neutral',
       });
@@ -990,7 +1019,8 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
         players: [e.owner],
       });
     case 'MoveBlocked':
-      if (e.reason.includes('rode away before your ') && e.reason.endsWith(' reached it.')) {
+      // A pursuit whose quarry rode away or took shelter in a city: an orders line, not a block.
+      if (/ (rode away|took shelter in a city) before your .+ reached it\.$/.test(e.reason)) {
         return line('orders', rename(e.reason), {
           at: e.at,
           players: [e.owner],
@@ -1265,7 +1295,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
         at: ctx.cityPos(e.city),
         players: [e.owner],
         weight: 2,
-        details: ['Only one empire can complete this world wonder. Its holder scores +2 VP.'],
+        details: ['Only one empire can complete this world wonder. Its builder scores +1 VP while holding it.'],
       });
     case 'WonderRaceLost':
       // One wording with the city's decision and the moment card (`wonderRace.ts`).
@@ -1324,6 +1354,14 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
         tone: toneFor(e.owner),
       });
     }
+    case 'TileBuyLost':
+      return line('economy', `${possessive(ctx, e.owner)} tile purchase near ${ctx.cityName(e.city)} failed: ${tileBuyLostReason(e.winner === ctx.me ? 'you' : who(ctx, e.winner), e.rule)}.`, {
+        at: e.tile,
+        players: [e.owner],
+        details: e.owner === ctx.me ? [TILE_BUY_LOST_NEXT] : [],
+        weight: e.owner === ctx.me ? 2 : 0,
+        tone: toneFor(e.owner, false),
+      });
     case 'TileReleased':
       return line('cities', `${ctx.cityName(e.city)} gave up a tile${e.tile ? ` ${at(ctx, e.tile)}` : ''} as its population fell`, {
         at: e.tile,
@@ -1568,6 +1606,15 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
         tone: toneFor(e.owner),
         promotion: { level: e.level, faction: ctx.playerFaction?.(e.owner) },
       });
+    case 'UnitSpecialized': {
+      const healText = e.healed > 0 ? ` and healed +${e.healed} health` : '';
+      return line('combat', `${unitLabel(ctx, e.unit, e.owner, e.unit_kind)} specialized in ${perkName(e.perk)} (${perkSummary(e.perk)})${healText}`, {
+        at: e.at,
+        players: [e.owner],
+        weight: 1,
+        tone: toneFor(e.owner),
+      });
+    }
     case 'ResourcesRevealed': {
       const name = RESOURCE_INFO[e.resource].name;
       const tech = RESOURCE_INFO[e.resource].revealedBy;
@@ -1931,11 +1978,11 @@ export function lineSegments(l: ReportLine): { text: string; tone?: Tone }[] {
   return out;
 }
 
-/** An item in a report line: an improvement names its tile ("Farm, 1 tile W"), a Walls upgrade its level, anything else its own name. */
-function builtName(item: ProductionItem, ctx: Pick<ReportContext, 'cityPos' | 'cityWallsLevel'>, city: number, faction?: Faction): string {
+/** An item in a report line: an improvement names its tile ("Farm, 1 tile W"), a Walls upgrade its stack, anything else its own name. */
+function builtName(item: ProductionItem, ctx: Pick<ReportContext, 'cityPos' | 'cityWallsUpgrades'>, city: number, faction?: Faction): string {
   if (isWallsUpgrade(item)) {
-    const level = ctx.cityWallsLevel?.(city, 'before');
-    return wallsUpgradeName(level ?? 0, itemName({ kind: 'Building', building: 'Walls' }, faction));
+    const upgrades = ctx.cityWallsUpgrades?.(city, 'before');
+    return wallsUpgradeName(upgrades ?? 0, itemName({ kind: 'Building', building: 'Walls' }, faction));
   }
   const pos = item.kind === 'Improvement' ? ctx.cityPos(city) : null;
   return item.kind === 'Improvement' && pos ? improvementTitle(item, pos, null) : itemName(item, faction);
@@ -1943,12 +1990,15 @@ function builtName(item: ProductionItem, ctx: Pick<ReportContext, 'cityPos' | 'c
 
 const isWallsUpgrade = (item: ProductionItem): boolean => item.kind === 'Building' && item.building === 'UpgradeWalls';
 
-/** "Agra completed a Granary"-style line; a Walls upgrade names the level reached ("Agra raised its Walls to III"). */
+/** "Agra completed a Granary"-style line; a Walls upgrade names the fortification bonus reached or repair at the cap. */
 function completedText(item: ProductionItem, ctx: ReportContext, city: number, faction?: Faction): string {
-  const level = isWallsUpgrade(item) ? ctx.cityWallsLevel?.(city, 'after') : null;
-  const before = isWallsUpgrade(item) ? ctx.cityWallsLevel?.(city, 'before') : null;
-  // At the era's cap Upgrade Walls repairs the bar instead (the level stays).
-  if (level && before === level) return `${ctx.cityName(city)} repaired its ${itemName({ kind: 'Building', building: 'Walls' }, faction)}`;
-  if (level && level > 1) return `${ctx.cityName(city)} raised its ${itemName({ kind: 'Building', building: 'Walls' }, faction)} to ${wallLevelLabel(level)}`;
+  if (isWallsUpgrade(item)) {
+    const after = ctx.cityWallsUpgrades?.(city, 'after');
+    const before = ctx.cityWallsUpgrades?.(city, 'before');
+    const walls = itemName({ kind: 'Building', building: 'Walls' }, faction);
+    // At max fortification (+50%) Upgrade Walls repairs the bar instead (upgrade count stays unchanged).
+    if (after != null && before != null && after === before) return `${ctx.cityName(city)} repaired its ${walls}`;
+    if (after != null && after > 0) return `${ctx.cityName(city)} fortified its ${walls} (+${after * WALL_UPGRADE_BONUS_PERCENT}%)`;
+  }
   return `${ctx.cityName(city)} completed ${builtName(item, ctx, city, faction)}`;
 }

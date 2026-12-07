@@ -341,10 +341,34 @@ describe('one decision at a time', () => {
 
   it.each(['SetAutoFire', 'UpgradeUnit'] as const)('keeps guiding a unit when Hard chooses %s', async (type) => {
     const { unit, plan, ctx } = await opening();
+    unit.kind = 'Spearman';
+    unit.military = true;
     const choice: Order = type === 'SetAutoFire' ? { type, unit: unit.id, enabled: true } : { type, unit: unit.id };
     const suggestion = advisorSuggestion({ ...ctx([plan[0]]), plan: [choice] }, ['welcome'], []);
     expect(suggestion).toMatchObject({ id: `unit:${unit.id}`, steps: [{ target: { kind: 'tile' } }, { target: { kind: 'control', name: 'fortify' } }] });
     expect(suggestion?.steps[1].instruction).toContain('Fortify, or move it');
+  });
+
+  it.each([
+    ['Coast', 'Sleep', 'Put your Spearman to sleep', 'Sleeping keeps this unit in place. A nearby enemy can wake it.'],
+    ['Grassland', 'Fortify', 'Fortify your Spearman', 'Fortified units defend better and heal.'],
+  ] as const)('teaches %s idle orders with the actual unit control', async (terrain, action, title, why) => {
+    const { view, unit, plan, ctx } = await opening();
+    unit.kind = 'Spearman';
+    unit.military = true;
+    const index = tileIndex(unit.pos, view.width, view.height);
+    view.tiles[index] = { ...view.tiles[index]!, terrain };
+    const selection = { kind: 'unit', id: unit.id };
+    const planned = ctx([plan[0]], selection, [{ type: 'SleepUnit', unit: unit.id }]);
+    const seen = ['welcome'];
+
+    const suggestion = advisorSuggestion(planned, seen, []);
+    expect(suggestion).toMatchObject({ id: `unit:${unit.id}`, title, why, current: 1 });
+    expect(suggestion?.steps[1]).toEqual({ instruction: `Click ${action}.`, key: 'F', target: { kind: 'control', name: 'fortify' } });
+    expect(advisorSuggestion({ ...planned, touch: true }, seen, [])?.steps[1])
+      .toEqual({ instruction: `Tap ${action}.`, key: undefined, target: { kind: 'control', name: 'fortify' } });
+    expect(advisorSuggestion({ ...planned, plan: null }, seen, [])?.steps[1])
+      .toEqual({ instruction: `Click ${action}, or move it, or press Space to skip.`, target: { kind: 'control', name: 'fortify' } });
   });
 
   it('answers an earlier unsupported decision through the dock', async () => {
@@ -386,18 +410,17 @@ describe('one decision at a time', () => {
     expect(advisorWhy({ type: 'SetProduction', city: city.id, item: { kind: 'Unit', unit: 'Settler' } }, view, city))
       .toBe('A Settler founds a new city, and more cities grow your empire.');
     const upgrade: Order = { type: 'SetProduction', city: city.id, item: { kind: 'Building', building: 'UpgradeWalls' } };
-    expect(advisorWhy(upgrade, view, city)).toBe(`Upgrade Walls adds 50 to ${city.name}'s Walls.`);
-    const walled = { ...city, walls: true, walls_level: 2 };
+    expect(advisorWhy(upgrade, view, city)).toBe(`Upgrade Walls adds +10% to ${city.name}'s Walls.`);
+    const walled = { ...city, walls: true, walls_level: 2, walls_upgrades: 2 };
     view.cities = view.cities.map((c) => (c.id === city.id ? walled : c));
-    expect(advisorSuggestion(ctx([], null, [upgrade]), ['welcome'], [])?.title).toBe(`Build Upgrade Walls (to III) in ${city.name}`);
-    // Breakable Walls (rules 62): a damaged bar below the era cap still upgrades, and the build restores it.
-    const era = view.players.find((p) => p.id === view.me)!.era;
-    const damaged = { ...walled, walls_level: Math.max(1, era - 1), walls_hp: 60, walls_max_hp: 100 };
+    expect(advisorSuggestion(ctx([], null, [upgrade]), ['welcome'], [])?.title).toBe(`Build Upgrade Walls (+30%) in ${city.name}`);
+    // Breakable Walls: a damaged bar below max fortification (+50%) still upgrades, and the build restores it.
+    const damaged = { ...walled, walls_hp: 60, walls_max_hp: 100 };
     view.cities = view.cities.map((c) => (c.id === city.id ? damaged : c));
-    expect(advisorWhy(upgrade, view, damaged)).toBe(`${city.name}'s Walls are damaged and never regrow. This build restores them.`);
-    if (era > 1) expect(advisorSuggestion(ctx([], null, [upgrade]), ['welcome'], [])?.title).toMatch(/^Build Upgrade Walls \(to [IVX]+\) in /);
-    // At the era cap the same build is Repair Walls.
-    const capped = { ...damaged, walls_level: era };
+    expect(advisorWhy(upgrade, view, damaged)).toBe(`${city.name}'s Walls are damaged. This build restores them right away.`);
+    expect(advisorSuggestion(ctx([], null, [upgrade]), ['welcome'], [])?.title).toBe(`Build Upgrade Walls (+30%) in ${city.name}`);
+    // At max fortification (+50%) the same build is Repair Walls.
+    const capped = { ...damaged, walls_upgrades: 5 };
     view.cities = view.cities.map((c) => (c.id === city.id ? capped : c));
     expect(advisorSuggestion(ctx([], null, [upgrade]), ['welcome'], [])?.title).toBe(`Build Repair Walls in ${city.name}`);
     // Under attack, Walls work waits.
@@ -406,6 +429,10 @@ describe('one decision at a time', () => {
     const unlockable = view.research.available.find((option) => view.research.unlocks.some((u) => u.tech === option.tech))?.tech;
     expect(advisorWhy({ type: 'SetResearch', tech: unlockable ?? tech }, view))
       .toMatch(unlockable ? /^.+ unlocks the .+\.$/ : /^Research gives your empire new choices\.$/);
+    expect(advisorWhy({ type: 'SetResearch', tech: 'Sailing' }, view)).toBe('Sailing lets your land units cross Coast tiles.');
+    expect(advisorWhy({ type: 'SetResearchQueue', techs: ['Sailing'] }, view)).toBe('Sailing lets your land units cross Coast tiles.');
+    expect(advisorSuggestion({ ...ctx([], null, [{ type: 'SetResearch', tech: 'Sailing' }]), techOpen: true }, ['welcome'], [])?.why)
+      .toBe('Sailing lets your land units cross Coast tiles.');
   });
 
   it('guides the tile click during wonder placement while keeping terrain improvements two-step', async () => {
@@ -483,6 +510,34 @@ describe('one decision at a time', () => {
     expect(why).not.toMatch(/%/);
   });
 
+  it('says the exact outcome of an attack, never a chance', async () => {
+    const { view, unit } = await opening();
+    const to = neighbors(unit.pos)[0];
+    const rival = view.players.find((p) => p.id !== view.me)!;
+    rival.team = (view.team ?? 0) + 99;
+    view.units.push({ ...unit, id: 9999, owner: rival.id, pos: to });
+    const order: Order = { type: 'MoveUnit', unit: unit.id, to };
+    const stub = (win: number) => (() => ({ win_chance: win })) as unknown as AdvisorContext['forecast'];
+    const kill = advisorWhy(order, view, undefined, unit, stub(100));
+    const hold = advisorWhy(order, view, undefined, unit, stub(0));
+    expect(kill).toBe('This attack destroys the target.');
+    expect(hold).toBe('The target survives this attack.');
+    for (const why of [kill, hold]) expect(why).not.toMatch(/%|chance|odds/);
+    view.units.pop();
+    const city = view.cities.find((c) => c.owner === rival.id) ?? { ...view.cities[0], id: 9998, owner: rival.id, name: 'Nara' };
+    view.cities.push({ ...city, pos: to, hp: 50 });
+    // A city's chance is to drop its health to 0, never a capture claim, for a charge or a shot alike.
+    expect(advisorWhy(order, view, undefined, unit, stub(100))).toBe(`This attack drops ${city.name} to 0 health.`);
+    expect(advisorWhy(order, view, undefined, unit, stub(0))).toBe(`${city.name} keeps some health after this attack.`);
+    const shot: Order = { type: 'RangedAttack', unit: unit.id, target: to };
+    expect(advisorWhy(shot, view, undefined, unit, stub(100))).toBe(`This attack drops ${city.name} to 0 health.`);
+    for (const why of [advisorWhy(order, view, undefined, unit, stub(100)), advisorWhy(shot, view, undefined, unit, stub(100))]) expect(why).not.toMatch(/captur|falls/);
+    // An empty city at 0 health: walking in captures it, it is never "destroyed".
+    view.cities[view.cities.length - 1].hp = 0;
+    expect(advisorWhy(order, view, undefined, unit, stub(100))).toBe(`Walking in captures ${city.name}.`);
+    expect(advisorWhy(shot, view, undefined, unit, stub(100))).toBe(`${city.name} has no health left to shoot at.`);
+  });
+
   it('the first-run tour seed has a Hard move to teach', async () => {
     const client = new FixtureClient();
     await client.newGame(await client.standardSetup('424242', 'Athens', 'India', 'Ada', 'Bo'));
@@ -523,11 +578,11 @@ describe('research queue advice', () => {
     expect(first?.steps).toEqual([
       { instruction: 'Click Research at the top.', key: 'T', target: { kind: 'control', name: 'research', value: undefined } },
       { instruction: `Click ${names[0]}.`, target: { kind: 'control', name: 'tech', value: techs[0] } },
-      { instruction: `Click ${names[1]} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: techs[1] } },
-      { instruction: `Click ${names[2]} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: techs[2] } },
+      { instruction: `Shift+click ${names[1]} (or click +) to queue it next.`, target: { kind: 'control', name: 'queueTech', value: techs[1] } },
+      { instruction: `Shift+click ${names[2]} (or click +) to queue it next.`, target: { kind: 'control', name: 'queueTech', value: techs[2] } },
     ]);
     expect(advisorSuggestion({ ...open(), touch: true }, seen, [])?.steps[2].instruction)
-      .toBe(`Tap ${names[1]} to queue it next.`);
+      .toBe(`Tap + on ${names[1]} to queue it next.`);
     const one = [{ type: 'SetResearchQueue' as const, techs: techs.slice(0, 1) }];
     expect(advisorSuggestion(open(one), seen, [])).toMatchObject({ id: 'research', title: expectedTitle, current: 2 });
     const two = [{ type: 'SetResearchQueue' as const, techs: techs.slice(0, 2) }];
@@ -558,11 +613,11 @@ describe('research queue advice', () => {
     const chosen: Order[] = [{ type: 'SetResearchQueue', techs: [tech] }];
     const lesson = advisorSuggestion({ ...ctx(chosen), techOpen: true }, ['welcome'], []);
     expect(lesson).toEqual({ id: 'researchQueue', title: 'Queue your research', acknowledge: true, current: 1,
-      why: 'Queued technologies keep research moving. Clicking a later technology queues everything it needs first.',
+      why: 'Queued technologies keep research moving. Clicking a later technology sets your path there; Shift+click or + adds to your queue.',
       steps: [{ instruction: 'Click Research at the top.', target: { kind: 'control', name: 'research', value: undefined } },
-        { instruction: `Click ${nextName} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: nextTech } }] });
+        { instruction: `Shift+click ${nextName} (or click +) to queue it next.`, target: { kind: 'control', name: 'queueTech', value: nextTech } }] });
     expect(advisorSuggestion({ ...ctx(chosen), techOpen: true, touch: true }, ['welcome'], [])?.steps[1])
-      .toEqual({ instruction: `Tap ${nextName} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: nextTech } });
+      .toEqual({ instruction: `Tap + on ${nextName} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: nextTech } });
     expect(advisorSuggestion({ ...ctx(chosen), techOpen: true }, ['welcome', 'researchQueue'], [])?.id).not.toBe('researchQueue');
     expect(advisorSuggestion({ ...ctx(chosen), techOpen: true }, ['welcome'], ['researchQueue'])?.id).not.toBe('researchQueue');
     expect(advisorSuggestion(ctx(), ['welcome'], [])?.id).not.toBe('researchQueue');
@@ -571,7 +626,7 @@ describe('research queue advice', () => {
       id: 'researchQueue', title: 'Queue your research', acknowledge: true, current: 0,
       why: 'Choose a technology to resume research.',
       steps: [{ instruction: 'Click Research at the top.', target: { kind: 'control', name: 'research', value: undefined } },
-        { instruction: `Click ${TECH_NAME[tech]} to queue it next.`, target: { kind: 'control', name: 'queueTech', value: tech } }],
+        { instruction: `Click ${TECH_NAME[tech]} to research it next.`, target: { kind: 'control', name: 'queueTech', value: tech } }],
     });
     expect(advisorSuggestion({ ...ctx(), researchQueueDrained: true }, ['welcome', 'report', 'researchQueue'], [])?.id).not.toBe('researchQueue');
     view.research.available = [view.research.available[0]];

@@ -97,4 +97,33 @@ describe('unitAnim', () => {
     expect(settler?.cycles.attack).toBeUndefined();
     expect(unitAnimMeta('Settler', undefined, 'off')).toBeNull();
   });
+
+  it('resolves bundled painterly atlases for all 11 Batch 2 Renaissance/Industrial/Machine/Modern units', () => {
+    const cases: Array<[UnitKind, string, 'melee' | 'ranged', number]> = [
+      ['Musketman', 'musketman', 'melee', 3],
+      ['Arquebusier', 'arquebusier', 'ranged', 3],
+      ['Cuirassier', 'cuirassier', 'melee', 3],
+      ['Rifleman', 'rifleman', 'melee', 1],
+      ['Cavalry', 'cavalry', 'melee', 2],
+      ['TrenchInfantry', 'trench-infantry', 'melee', 3],
+      ['Howitzer', 'howitzer', 'ranged', 1],
+      ['EarlyTank', 'landship', 'melee', 1],
+      ['Infantry', 'infantry', 'melee', 3],
+      ['Artillery', 'artillery', 'ranged', 1],
+      ['Tank', 'tank', 'melee', 1],
+    ];
+    for (const [kind, slug, attackKind, contactFrame] of cases) {
+      expect(unitAnimMeta(kind, undefined, 'painterly')).toMatchObject({
+        slug,
+        mode: 'painterly',
+        stoneBase: false,
+        cycles: {
+          idle: { loop: true },
+          move: { loop: true },
+          attack: { loop: false, attackKind, contactFrame },
+        },
+      });
+      expect(unitAnimMeta(kind, undefined, 'off')).toBeNull();
+    }
+  });
 });

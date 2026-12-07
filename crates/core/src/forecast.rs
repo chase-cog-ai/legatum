@@ -430,6 +430,7 @@ pub fn forecast_air_strike(
         xp: None,
         xp_next: None,
         promotions: Vec::new(),
+        name: None,
         promotion_choices: None,
         occupation_lock: None,
         upgrade_cost: None,

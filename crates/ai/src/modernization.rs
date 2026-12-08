@@ -188,17 +188,86 @@ impl Planner<'_> {
         self.decisions.modern_army > 0 && self.era_lag(kind) >= 2
     }
 
+    /// Whether `no_obsolete_supply_fallback` is active for this planner.
+    pub(crate) fn no_obsolete_supply_fallback(&self) -> bool {
+        self.decisions.no_obsolete_supply_fallback > 0
+            && self.difficulty == legatum_core::AiDifficulty::Hard
+    }
+
+    /// Whether a below-floor unit training option (`turns` to complete) is preserved because
+    /// the city survives all combat phases before completion (`strike_turns < turns`, since
+    /// combat precedes production in the resolver), and adding `unit` prevents capture from
+    /// a later approaching front (`turns <= strike_turns <= DOOR_TURNS`). Same-turn and
+    /// pre-completion falls cannot be saved by `SetProduction` and stay on the purchase path.
+    pub(crate) fn obsolete_defender_saves_city(
+        &self,
+        city: &legatum_core::view::CityView,
+        unit: UnitKind,
+        turns: i32,
+    ) -> bool {
+        if !self.no_obsolete_supply_fallback() || turns <= 0 {
+            return false;
+        }
+        let v = self.view();
+        if self.defense_risk(city, None).falls {
+            return false;
+        }
+        let earlier = crate::purchase_defense::city_attacks(v, city, &|e, h| {
+            self.ctx.reachable(e.pos, h) && crate::door::strike_turns(e, h) < turns
+        });
+        if crate::purchase_defense::city_risk_with(v, city, None, &earlier).falls {
+            return false;
+        }
+        let Some(arrival) = self
+            .ctx
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                e.military
+                    && !e.owner.is_barbarian()
+                    && v.at_war(v.me, e.owner)
+                    && self.ctx.reachable(e.pos, city.pos)
+            })
+            .map(|e| crate::door::strike_turns(e, city.pos))
+            .filter(|&arrival| arrival >= turns && arrival <= crate::door::DOOR_TURNS)
+            .min()
+        else {
+            return false;
+        };
+        let approaching = crate::purchase_defense::city_attacks(v, city, &|e, h| {
+            self.ctx.reachable(e.pos, h) && crate::door::strike_turns(e, h) <= arrival
+        });
+        let before = crate::purchase_defense::city_risk_with(v, city, None, &approaching);
+        if !before.falls {
+            return false;
+        }
+        !crate::purchase_defense::city_risk_with(
+            v,
+            city,
+            Some(crate::purchase_defense::purchased_defender(v, city, unit)),
+            &approaching,
+        )
+        .falls
+    }
+
     /// Gene `modern_army`: the lowest era a defender or emergency build may come from when
     /// the newest of `units` is from `newest`: one era older still serves, two do not.
+    /// Gene `no_obsolete_supply_fallback`: on Hard, also floor at `empire_era - 1` so a
+    /// strategic-supply shortage never collapses the floor back to Era I fodder.
     pub(crate) fn modern_floor(&self, units: impl Iterator<Item = UnitKind>) -> u8 {
         if self.decisions.modern_army == 0 {
             return 0;
         }
-        units
+        let floor = units
             .map(data::unit_era_tier)
             .max()
             .unwrap_or(0)
-            .saturating_sub(1)
+            .saturating_sub(1);
+        if self.no_obsolete_supply_fallback() {
+            floor.max(self.view().era_of(self.view().me).saturating_sub(1))
+        } else {
+            floor
+        }
     }
 
     /// Gold a refit of `kind` leaves in the treasury. Gene `modern_army`: an obsolete unit's

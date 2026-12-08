@@ -2156,11 +2156,7 @@ impl Planner<'_> {
                 }
         };
         let regained = heal.min(data::UNIT_HP - u.hp).max(0);
-        let cost = self
-            .view()
-            .rule_experiments
-            .unit_stats_for(self.faction, u.kind)
-            .cost;
+        let cost = self.effective_unit_cost(u);
         let healing = regained * cost * self.decisions.ranged_survival_weight / 10_000;
         let exposed = self.city_shield(u.pos) != crate::tactics::CityShield::Full;
         let incoming = if exposed {
@@ -2185,11 +2181,7 @@ impl Planner<'_> {
         } else {
             self.incoming_at(u, to, u.hp, None)
         };
-        let cost = self
-            .view()
-            .rule_experiments
-            .unit_stats_for(self.faction, u.kind)
-            .cost;
+        let cost = self.effective_unit_cost(u);
         let avoided = (now - there).max(0) * cost * self.decisions.ranged_survival_weight / 30_000;
         let saved_unit = if now >= u.hp && there < u.hp {
             cost * self.decisions.ranged_survival_weight / 60
@@ -3709,8 +3701,21 @@ impl Planner<'_> {
         if !self.view().tile(target).is_some_and(|t| t.visible) {
             return true;
         }
-        self.melee_forecast(u, target)
-            .is_none_or(|f| f.loss_chance as i32 > max_loss && f.win_chance < 50)
+        let avoid_attacker_death = self.decisions.unit_preservation > 100
+            && !self
+                .ctx
+                .enemy_cities
+                .iter()
+                .any(|c| c.pos == target && c.hp == 0);
+        self.melee_forecast(u, target).is_none_or(|f| {
+            if avoid_attacker_death {
+                // Combat is deterministic (loss_chance is 0 or 100): reject any forecast
+                // attacker death (including mutual kills) on non-capture attacks.
+                f.loss_chance > 0
+            } else {
+                f.loss_chance as i32 > max_loss && f.win_chance < 50
+            }
+        })
     }
 
     pub(crate) fn strike(&mut self, u: &UnitView, target: Hex, immediate: bool) {

@@ -9,7 +9,7 @@ import { isReadOnlyObserver, useGame } from '../store';
 import type { Hex, PlayerView } from '../types';
 import { distance, hexEq, hexToPixel, pixelToHex, tileIndex, within } from '../hex';
 import { chariotTerrainNote, joinRoute, planTurns, previewPath, previewRoute, routeMovesLeft, roadBonusNote, routeTurnsText, routeRiskText, routeDangerText, isCalmRouteNote, type PathStep, type RouteRisk } from '../path';
-import { draw, HEX_SIZE, perf, screenToWorld, stepTerrain, terrainLanded, terrainStats, worldBounds, ambientClipRects, fogRevealClipBoxes, hoverClipBoxes, idleClipBoxes, orderConfirmClipBoxes, type Camera, type SelectionRing, type TerritoryOverlay } from './render';
+import { draw, HEX_SIZE, perf, recoverTerrainCaches, screenToWorld, stepTerrain, terrainLanded, terrainStats, worldBounds, ambientClipRects, fogRevealClipBoxes, hoverClipBoxes, idleClipBoxes, orderConfirmClipBoxes, type Camera, type SelectionRing, type TerritoryOverlay } from './render';
 import { fontEpoch } from './sprites';
 import { onIconLoad } from '../icons';
 import { onMapFeatureLoad } from './mapFeatures';
@@ -1204,8 +1204,25 @@ export function MapCanvas({ inspectRequest }: { inspectRequest?: Hex | null }) {
       if (pending) terrainWaiting = true;
       lastFonts = fontEpoch();
     };
+    // Do not call preventDefault() on Canvas 2D `contextlost`: canceling it disables automatic restoration.
+    const onContextRestored = () => {
+      recoverTerrainCaches(true);
+      dirty.current = true;
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      const lost = typeof (ctx as CanvasRenderingContext2D & { isContextLost?: () => boolean }).isContextLost === 'function'
+        && (ctx as CanvasRenderingContext2D & { isContextLost?: () => boolean }).isContextLost!();
+      if (recoverTerrainCaches(lost) || lost) dirty.current = true;
+    };
+    canvas.addEventListener('contextrestored', onContextRestored);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      canvas.removeEventListener('contextrestored', onContextRestored);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   // Keyboard panning.

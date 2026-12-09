@@ -21,10 +21,10 @@
       "durationSeconds": 12.485
     },
     "defeat": {
-      "url": "https://cinematics.playlegatum.com/defeat/d43f804f1b05d406073e10dd5d2cfc2af7e70407a8a251a807bb7275bdb24318.mp4",
-      "sha256": "d43f804f1b05d406073e10dd5d2cfc2af7e70407a8a251a807bb7275bdb24318",
-      "bytes": 1842033,
-      "durationSeconds": 15.485
+      "url": "https://cinematics.playlegatum.com/defeat/52c50ed8e69d3a5932c80c4041053c1519d87f0a60285a2b6d3ee38c2993ad92.mp4",
+      "sha256": "52c50ed8e69d3a5932c80c4041053c1519d87f0a60285a2b6d3ee38c2993ad92",
+      "bytes": 7805246,
+      "durationSeconds": 10.458
     },
     "first-contact/athens": {
       "url": "https://cinematics.playlegatum.com/first-contact/athens/5fa1973257fc78c97353d89ede11ae103b2f1d315224bbf567c5eb8b9e2aa9fc.mp4",
@@ -171,10 +171,10 @@
       "durationSeconds": 7.85
     },
     "opening": {
-      "url": "https://cinematics.playlegatum.com/opening/5ce7d7176d9a1c04d28007b070770cebb40cfed78c5c17d3bbe71f81664f53bd.mp4",
-      "sha256": "5ce7d7176d9a1c04d28007b070770cebb40cfed78c5c17d3bbe71f81664f53bd",
-      "bytes": 2730494,
-      "durationSeconds": 13.193
+      "url": "https://cinematics.playlegatum.com/opening/3d7bad50fd7281b428d83bac8a4b7d1caeccdfd8fac6accca08dc929c5b57361.mp4",
+      "sha256": "3d7bad50fd7281b428d83bac8a4b7d1caeccdfd8fac6accca08dc929c5b57361",
+      "bytes": 6517173,
+      "durationSeconds": 9.667
     },
     "renaissance": {
       "url": "https://cinematics.playlegatum.com/renaissance/91a01ec3b0bd821abd67bb0b6b825efd342704e3ecba61c5d410ae60166ef2bf.mp4",
@@ -465,10 +465,10 @@
       "durationSeconds": 10.027
     },
     "victory": {
-      "url": "https://cinematics.playlegatum.com/victory/ecc13fb5e813350f9e75478396a4f108ea91a0627d054fcbb08704cffd0f7142.mp4",
-      "sha256": "ecc13fb5e813350f9e75478396a4f108ea91a0627d054fcbb08704cffd0f7142",
-      "bytes": 2082545,
-      "durationSeconds": 15.485
+      "url": "https://cinematics.playlegatum.com/victory/d699bd67d79da3481649b222c6e40f48a608660db39914c59d5db37e16a5cd60.mp4",
+      "sha256": "d699bd67d79da3481649b222c6e40f48a608660db39914c59d5db37e16a5cd60",
+      "bytes": 3323450,
+      "durationSeconds": 7.625
     },
     "wonders/BletchleyPark": {
       "url": "https://cinematics.playlegatum.com/wonders/BletchleyPark/e7b59c38a38c02e24cf8e2890e6148c95bb510c73bd0c3f42971ddff22e1f43e.mp4",

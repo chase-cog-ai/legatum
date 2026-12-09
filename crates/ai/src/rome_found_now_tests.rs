@@ -471,3 +471,75 @@ fn wounded_veteran_heals_before_founding_in_order_generation_and_turn_resolution
         "turn resolution of FoundCity must create Rome's second city"
     );
 }
+
+#[test]
+fn hard_rome_opportunistically_founds_colonia_at_ten_cities_only_when_found_now_enabled() {
+    let base = at_peace(rome(10).build());
+    let (a, _) = sites(&base);
+    // Level-3 veteran on a qualifying Colonia border site founds even at 10 cities (+2 VP).
+    let mut v10 = at_peace(veteran(rome(10), 1, a, 100).build());
+    v10.units
+        .iter_mut()
+        .find(|u| u.id == UnitId(1))
+        .unwrap()
+        .level = legatum_core::goals::COLONIA_LEVEL;
+    // Place an explored rival-owned tile 2 hexes from `a` so `a` is a known Colonia site.
+    let rival_hex = Hex::new(a.q, a.r + 2);
+    let idx = v10.index(rival_hex).unwrap();
+    v10.tiles[idx].explored = true;
+    v10.tiles[idx].owner = Some(ENEMY);
+    let mut p10 = hard(&v10, 1);
+    p10.plan_settlers();
+    assert!(
+        founds(&p10, 1),
+        "level-3 Colonia founder on a border site must found even at 10 cities: {:?}",
+        p10.orders
+    );
+
+    // Custom profile with `rome_found_now = 0`: wounded Level-3 veteran at 10 cities must NOT
+    // be pulled into Colonia-only healing/retreat when the Colonia-aware planner is disabled.
+    let mut v_wounded = v10.clone();
+    v_wounded
+        .units
+        .iter_mut()
+        .find(|u| u.id == UnitId(1))
+        .unwrap()
+        .hp = 60;
+    let mut p_off = hard(&v_wounded, 1);
+    p_off.decisions.rome_found_now = 0;
+    p_off.plan_settlers();
+    assert!(
+        p_off.orders.is_empty(),
+        "disabled rome_found_now must not reserve a wounded Level-3 veteran at 10 cities: {:?}",
+        p_off.orders
+    );
+
+    // Custom profile with `rome_found_now = 0` at 6 cities: fallback founding stops at 6 cities,
+    // so a wounded Level-2 veteran must NOT be pulled into a healing skip.
+    let mut v6 = at_peace(veteran(rome(6), 1, a, 60).build());
+    v6.units
+        .iter_mut()
+        .find(|u| u.id == UnitId(1))
+        .unwrap()
+        .level = 2;
+    let mut p6_off = hard(&v6, 1);
+    p6_off.decisions.rome_found_now = 0;
+    p6_off.plan_settlers();
+    assert!(
+        p6_off.orders.is_empty(),
+        "disabled rome_found_now must not reserve a wounded Level-2 veteran at 6 cities: {:?}",
+        p6_off.orders
+    );
+
+    // Even with `rome_found_now = 1`, a wounded Level-3 veteran at 10 cities on a map with zero
+    // legal Colonia sites must NOT be pulled out of combat to heal.
+    let mut v10_no_site = v_wounded.clone();
+    v10_no_site.tiles[idx].owner = None;
+    let mut p10_no_site = hard(&v10_no_site, 1);
+    p10_no_site.plan_settlers();
+    assert!(
+        p10_no_site.orders.is_empty(),
+        "wounded Level-3 veteran at 10 cities with no legal Colonia site must stay free: {:?}",
+        p10_no_site.orders
+    );
+}

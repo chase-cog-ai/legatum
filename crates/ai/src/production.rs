@@ -2013,8 +2013,14 @@ impl Planner<'_> {
             if !detail.captured || detail.raze_blocker.is_some() {
                 continue;
             }
-            // Gene `rome_opening_finish`: the opening keeps what it takes from its victim.
-            if self.rome_finish_keeps(detail.former_owner) {
+            // Hard Rome cannot train Settlers, so burning conquered cities destroys
+            // irreplaceable empire capacity (audit showed Hard Rome razing >50% of captures).
+            // Only allow razing if the city is forecast to fall this exact turn.
+            if (self.faction == Faction::Rome
+                && self.hard_defense()
+                && !self.defense_risk(city, None).falls)
+                || self.rome_finish_keeps(detail.former_owner)
+            {
                 continue;
             }
             if self.decisions.raze_value > 0 {

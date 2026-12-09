@@ -76,11 +76,17 @@ impl Planner<'_> {
         .then_some(victim)
     }
 
+    /// Whether this seat may chain the opening to another unwalled capital after eliminating
+    /// its first victim.
+    fn rome_can_chain_opening(&self) -> bool {
+        self.faction == Faction::Rome
+            || (self.faction == Faction::Sparta && self.decisions.sparta_chain_opening > 0)
+    }
+
     /// The last turn the opening runs.
     pub(crate) fn rome_opening_last_turn(&self) -> u32 {
         if self.rome_victim().is_some()
-            || (self.faction == Faction::Sparta
-                && self.decisions.sparta_chain_opening > 0
+            || (self.rome_can_chain_opening()
                 && self.campaigns.rome_victim.is_some_and(|victim| {
                     !self
                         .view()
@@ -183,9 +189,7 @@ impl Planner<'_> {
             return;
         }
         let v = self.view();
-        if self.campaigns.rome_victim.is_some()
-            && (self.faction != Faction::Sparta || self.decisions.sparta_chain_opening == 0)
-        {
+        if self.campaigns.rome_victim.is_some() && !self.rome_can_chain_opening() {
             return;
         }
         if self
@@ -207,12 +211,14 @@ impl Planner<'_> {
     }
 
     /// Peoples whose home defence beat the opening in four games of five (192 Hard games:
-    /// Egypt and Sparta fell by turn 40 in 9 of 48 wars, the others in 113 of 129).
+    /// Egypt and Sparta fell by turn 40 in 9 of 48 wars, the others in 113 of 129). For Hard
+    /// Rome, India's walled tight core is similarly a low-conversion opening trap.
     fn rome_finish_stubborn(&self, owner: PlayerId) -> bool {
-        self.view()
-            .players
-            .iter()
-            .any(|p| p.id == owner && matches!(p.faction, Faction::Sparta | Faction::Egypt))
+        self.view().players.iter().any(|p| {
+            p.id == owner
+                && (matches!(p.faction, Faction::Sparta | Faction::Egypt)
+                    || (self.faction == Faction::Rome && p.faction == Faction::India))
+        })
     }
 
     /// Lower is softer: march distance plus what the owner's size, its people and Walls under
@@ -231,7 +237,6 @@ impl Planner<'_> {
                 .find(|p| p.id == city.owner)
                 .map(|p| p.faction)
             {
-                Some(Faction::India) => 5,
                 Some(Faction::Aztecs | Faction::Mongols) => -4,
                 _ => 0,
             }
@@ -268,8 +273,7 @@ impl Planner<'_> {
             // (`rome_finish_search`); Sparta may chain to another open capital after
             // eliminating the victim.
             let Some(victim) = self.rome_victim() else {
-                if self.faction == Faction::Sparta
-                    && self.decisions.sparta_chain_opening > 0
+                if self.rome_can_chain_opening()
                     && self
                         .campaigns
                         .rome_victim
@@ -277,7 +281,11 @@ impl Planner<'_> {
                 {
                     return candidates
                         .iter()
-                        .filter(|(c, _)| c.is_capital && !c.walls)
+                        .filter(|(c, _)| {
+                            c.is_capital
+                                && !c.walls
+                                && v.players.iter().any(|p| p.id == c.owner && p.alive)
+                        })
                         .min_by_key(|(c, d)| (*d, c.id))
                         .map(|(c, _)| *c);
                 }

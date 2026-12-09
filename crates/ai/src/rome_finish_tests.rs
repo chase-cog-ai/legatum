@@ -341,3 +341,61 @@ fn hard_rome_releases_wounded_veteran_from_opening_hold() {
         "wounded level-0 recruit at 45 HP still holds beside the open city"
     );
 }
+
+#[test]
+fn hard_rome_chains_opening_after_eliminating_first_victim() {
+    use crate::fixture::off;
+    use legatum_core::diplomacy::{DiplomaticAction, Relation, RelationState};
+    let mut v = ViewBuilder::new(20, 14)
+        .faction(Faction::Rome)
+        .city(1, ME, off(3, 6), 3)
+        .city(5, ENEMY, off(9, 6), 3)
+        .unit(1, ME, UnitKind::Spearman, off(5, 6))
+        .unit(2, ME, UnitKind::Spearman, off(6, 6))
+        .unit(3, ME, UnitKind::Spearman, off(7, 6))
+        .build();
+    v.turn = 45;
+    v.diplomacy.legacy = false;
+    v.cities
+        .iter_mut()
+        .find(|c| c.id == CityId(5))
+        .unwrap()
+        .is_capital = true;
+    let enemy_team = v.team_of(ENEMY);
+    v.diplomacy.relations.push(Relation {
+        a: TeamId(0),
+        b: enemy_team,
+        state: RelationState::Peace,
+        effective_turn: 1,
+        guarantee_until: 0,
+        version: 1,
+        security: None,
+        war_id: None,
+        declarers: Vec::new(),
+    });
+    v.diplomacy.actions.push(DiplomaticAction {
+        order: Order::DeclareWar {
+            against: enemy_team,
+            breach: false,
+        },
+        effective_turn: 45,
+        cost: 0,
+        upkeep: 0,
+        betrayal: false,
+        also_agree: Vec::new(),
+        new_wars: Vec::new(),
+        calls: Vec::new(),
+        blocked_reason: None,
+    });
+    let mut p = hard(&v, 1);
+    p.decisions.rome_opening_march = 1;
+    p.decisions.rome_opening_finish = 1;
+    p.campaigns.rome_victim = Some(PlayerId(99));
+    assert_eq!(p.rome_opening_last_turn(), 50);
+    p.choose_rome_opening();
+    assert_eq!(
+        p.campaigns.rome_opening_target,
+        Some(CityId(5)),
+        "Hard Rome must select a reachable unwalled second capital after eliminating its first victim"
+    );
+}

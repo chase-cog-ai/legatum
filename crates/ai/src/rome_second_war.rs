@@ -393,6 +393,26 @@ impl Planner<'_> {
         if self.faction == Faction::Rome && hp > 40 && wing.len() == 1 && wing[0].4 > 15 {
             return;
         }
+        // Synchronized wave assault: avoid trickling 1-2 melee into a healthy city when an
+        // unassigned, covering reinforcement can reach a free ring-1 staging hex this turn
+        // (inherently bounded to 1 turn and sharing `march_rome_second_war`'s eligibility/route).
+        if self.faction == Faction::Rome && hp > 50 && wing.len() < 3 {
+            let wing_ids: Vec<_> = wing.iter().map(|(id, _, _, _, _)| *id).collect();
+            let joining_soon = self.free(army).into_iter().any(|u| {
+                !wing_ids.contains(&u.id)
+                    && self.rome_second_fit(u)
+                    && !self.last_garrison_under_attack(u)
+                    && (!walled || self.rome_unit_covers_walls(u, walls_level))
+                    && u.pos.distance(pos) > 1
+                    && u.pos.distance(pos) <= 3
+                    && self
+                        .rome_second_march_spot(u, pos, 1)
+                        .is_some_and(|spot| self.reaches_this_turn(u, spot))
+            });
+            if joining_soon {
+                return;
+            }
+        }
         if hp == 0
             && garrisoned
             && wing.iter().map(|(_, _, _, damage, _)| damage).sum::<i32>() < STORM_MIN_DAMAGE
@@ -404,6 +424,28 @@ impl Planner<'_> {
         for (id, _, _, _, _) in wing {
             self.unit_order(id, Order::MoveUnit { unit: id, to: pos });
         }
+    }
+
+    fn rome_second_march_spot(
+        &self,
+        unit: &UnitView,
+        target: legatum_core::Hex,
+        radius: i32,
+    ) -> Option<legatum_core::Hex> {
+        target
+            .ring(radius)
+            .into_iter()
+            .filter(|tile| {
+                self.ctx.reachable(unit.pos, *tile)
+                    && self.free_tile_for(unit, *tile)
+                    && self.view().tile(*tile).is_some_and(|t| {
+                        t.terrain.is_some()
+                            && self
+                                .view()
+                                .passage_allowed(self.view().me, unit.kind, t.owner)
+                    })
+            })
+            .min_by_key(|tile| (unit.pos.distance(*tile), *tile))
     }
 
     pub(crate) fn march_rome_second_war(&mut self, army: &[&UnitView]) {
@@ -426,21 +468,7 @@ impl Planner<'_> {
             if unit.pos.distance(target) <= radius {
                 continue;
             }
-            let spot = target
-                .ring(radius)
-                .into_iter()
-                .filter(|tile| {
-                    self.ctx.reachable(unit.pos, *tile)
-                        && self.free_tile_for(unit, *tile)
-                        && self.view().tile(*tile).is_some_and(|t| {
-                            t.terrain.is_some()
-                                && self
-                                    .view()
-                                    .passage_allowed(self.view().me, unit.kind, t.owner)
-                        })
-                })
-                .min_by_key(|tile| (unit.pos.distance(*tile), *tile));
-            if let Some(spot) = spot {
+            if let Some(spot) = self.rome_second_march_spot(unit, target, radius) {
                 self.go_to(unit, spot);
             }
         }
@@ -760,6 +788,109 @@ mod tests {
             !attackers.contains(&3),
             "uncovered Spearman must not assault level-2 walled city: {:?}",
             attackers
+        );
+    }
+
+    #[test]
+    fn synchronized_wave_holds_when_third_melee_is_one_turn_away_and_strikes_together() {
+        let mut v = view();
+        v.turn = 60;
+        v.cities.retain(|c| c.id != CityId(2));
+        let target = v.cities.iter_mut().find(|c| c.id == CityId(3)).unwrap();
+        target.walls = false;
+        target.visible = true;
+        target.hp = 100;
+        let tpos = target.pos;
+        let tidx = v.index(tpos).unwrap();
+        v.tiles[tidx].visible = true;
+        v.units.clear();
+        let make_unit = |id: u32, pos: legatum_core::Hex| {
+            let mut b = crate::fixture::ViewBuilder::new(2, 2)
+                .unit(id, legatum_core::PlayerId(0), UnitKind::Phalangite, pos)
+                .build();
+            b.units.pop().unwrap()
+        };
+        v.units
+            .push(make_unit(1, legatum_core::Hex::new(tpos.q - 1, tpos.r)));
+        v.units
+            .push(make_unit(2, legatum_core::Hex::new(tpos.q, tpos.r - 1)));
+        // 3rd Legionary is 3 hexes south with a free ring-1 staging hex 2 moves away (reachable
+        // this turn, cannot hit the city itself until next turn); 4th is 5 hexes away.
+        v.units
+            .push(make_unit(3, legatum_core::Hex::new(tpos.q, tpos.r + 3)));
+        v.units
+            .push(make_unit(4, legatum_core::Hex::new(tpos.q - 5, tpos.r)));
+        v.diplomacy.relations.push(Relation {
+            a: TeamId(0),
+            b: TeamId(3),
+            state: RelationState::War,
+            effective_turn: 58,
+            guarantee_until: 0,
+            version: 1,
+            security: None,
+            war_id: None,
+            declarers: vec![],
+        });
+
+        let mut p_hold = planner(&v, 9);
+        p_hold.difficulty = AiDifficulty::Hard;
+        p_hold.decisions.rome_second_war = 1;
+        p_hold.campaigns.rome_second_enemy = Some(TeamId(3));
+        p_hold.choose_rome_second_war();
+        let army: Vec<_> = p_hold.ctx.own_units.clone();
+        p_hold.rome_second_assault(&army);
+        assert!(
+            p_hold.orders.is_empty(),
+            "2 adjacent Legionaries should hold 1 turn when a 3rd is 3 hexes away: {:?}",
+            p_hold.orders
+        );
+
+        // Once the 3rd Legionary moves within reach (adjacent), all 3 strike together.
+        v.units
+            .iter_mut()
+            .find(|u| u.id == legatum_core::UnitId(3))
+            .unwrap()
+            .pos = legatum_core::Hex::new(tpos.q + 1, tpos.r);
+        let mut p_strike = planner(&v, 9);
+        p_strike.difficulty = AiDifficulty::Hard;
+        p_strike.decisions.rome_second_war = 1;
+        p_strike.campaigns.rome_second_enemy = Some(TeamId(3));
+        p_strike.choose_rome_second_war();
+        let army: Vec<_> = p_strike.ctx.own_units.clone();
+        p_strike.rome_second_assault(&army);
+        assert_eq!(
+            p_strike.orders.len(),
+            3,
+            "all 3 adjacent Legionaries should strike together: {:?}",
+            p_strike.orders
+        );
+
+        // Blocked-reinforcement case: put unit 3 back 3 hexes south, surrounded by impassable
+        // Mountains so it has no legal route to any ring-1 staging hex -> the 2 adjacent
+        // Legionaries must strike immediately instead of stalling.
+        let isolated = legatum_core::Hex::new(tpos.q, tpos.r + 3);
+        v.units
+            .iter_mut()
+            .find(|u| u.id == legatum_core::UnitId(3))
+            .unwrap()
+            .pos = isolated;
+        for ring_hex in isolated.ring(1) {
+            if let Some(idx) = v.index(ring_hex) {
+                v.tiles[idx].terrain = Some(legatum_core::Terrain::Mountains);
+            }
+        }
+        let mut p_blocked = planner(&v, 9);
+        p_blocked.difficulty = AiDifficulty::Hard;
+        p_blocked.decisions.rome_second_war = 1;
+        p_blocked.campaigns.rome_second_enemy = Some(TeamId(3));
+        p_blocked.choose_rome_second_war();
+        let army: Vec<_> = p_blocked.ctx.own_units.clone();
+        p_blocked.rome_second_assault(&army);
+        assert_eq!(
+            p_blocked.orders.len(),
+            2,
+            "impassably blocked reinforcement must not stall the 2 adjacent Legionaries: {:?}",
+            p_blocked.orders
         );
     }
 }

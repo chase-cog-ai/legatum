@@ -295,6 +295,7 @@ pub(crate) fn wild_window(
     view: &PlayerView,
     open_end: bool,
     decisions: &crate::DecisionParams,
+    hard: bool,
 ) -> bool {
     if view.actions.wild.is_none() {
         return false;
@@ -311,7 +312,8 @@ pub(crate) fn wild_window(
     let time_to_hold = view.turn + hold_turns(view) <= last_turn(view, open_end);
     if crate::celts_playbook::playbook(view, decisions.celts_playbook, crate::celts_playbook::WILD)
     {
-        return (base + gain + WILD_PLAYBOOK_SLACK >= target && time_to_hold)
+        let slack = if hard { 0 } else { WILD_PLAYBOOK_SLACK };
+        return (base + gain + slack >= target && time_to_hold)
             || is_late(view, decisions.celts_wild_late as u32, open_end);
     }
     (base + gain >= target && time_to_hold) || is_late(view, WILD_LATE_PERCENT, open_end)
@@ -320,7 +322,12 @@ pub(crate) fn wild_window(
 /// Whether the Celts call the Wild now: the window is open, a city lacks a camp, and expansion is
 /// done (no Settler under way and no room left, or the game is far enough along): a city founded
 /// afterwards breaks the goal until another call.
-fn wild_now(view: &PlayerView, open_end: bool, decisions: &crate::DecisionParams) -> bool {
+fn wild_now(
+    view: &PlayerView,
+    open_end: bool,
+    decisions: &crate::DecisionParams,
+    hard: bool,
+) -> bool {
     let Some(w) = &view.actions.wild else {
         return false;
     };
@@ -334,12 +341,12 @@ fn wild_now(view: &PlayerView, open_end: bool, decisions: &crate::DecisionParams
     {
         return w.with_camp < w.cities
             && w.with_camp + w.sites.len() as i32 >= w.cities
-            && wild_window(view, open_end, decisions);
+            && wild_window(view, open_end, decisions, hard);
     }
     // A call that can't give every city a camp would only add raiders: wait until each has room.
     if w.with_camp >= w.cities
         || (w.sites.len() as i32) < w.cities
-        || !wild_window(view, open_end, decisions)
+        || !wild_window(view, open_end, decisions, hard)
     {
         return false;
     }
@@ -528,7 +535,7 @@ fn goal_actions_inner(
             action: Action::RetireVeteran { unit },
         });
     }
-    if wild_now(view, open_end, decisions) {
+    if wild_now(view, open_end, decisions, hard) {
         out.push(Order::Action {
             action: Action::CallTheWild,
         });
@@ -732,6 +739,71 @@ mod tests {
             .unit(1, ENEMY, UnitKind::Spearman, off(5, 10))
             .build();
         assert!(has_swarm(&closing));
+    }
+
+    #[test]
+    fn shipped_search_brain_applies_hard_celts_wild_recall_and_closer_timing() {
+        use crate::Brain;
+        use legatum_core::rules::actions::{WildSiteView, WildView};
+        let celts_view = |turn: u32, vp: u32, target: u32, with_camp: i32| {
+            let mut v = ViewBuilder::new(30, 20)
+                .faction(Faction::Celts)
+                .city(1, ME, off(3, 3), 4)
+                .city(2, ME, off(12, 3), 4)
+                .build();
+            v.turn = turn;
+            v.turn_limit = None;
+            v.standings = vec![TeamStanding {
+                team: TeamId(0),
+                members: vec![ME],
+                vp,
+                target,
+                victory_hold: None,
+            }]
+            .into();
+            let sites = [
+                WildSiteView {
+                    city: CityId(1),
+                    at: off(4, 3),
+                },
+                WildSiteView {
+                    city: CityId(2),
+                    at: off(13, 3),
+                },
+            ]
+            .into_iter()
+            .take((2 - with_camp).max(0) as usize)
+            .collect();
+            v.actions.wild = Some(WildView {
+                blocker: None,
+                sites,
+                with_camp,
+                cities: 2,
+                called_turn: (with_camp > 0).then_some(turn.saturating_sub(15)),
+            });
+            v
+        };
+        let calls_wild = |v: &PlayerView| {
+            let mut brain = crate::search::SearchBrain::new(
+                crate::ScriptedBrain::with_difficulty(
+                    Faction::Celts,
+                    42,
+                    ME,
+                    legatum_core::AiDifficulty::Hard,
+                ),
+                crate::search::SearchConfig::experimental_full(),
+            );
+            brain.orders(v).contains(&Order::Action {
+                action: Action::CallTheWild,
+            })
+        };
+        // Non-closing Wild holds at T210 (70%) and at 7/10 VP (slack=0), firing at T285 (95%).
+        assert!(!calls_wild(&celts_view(210, 5, 10, 1)));
+        assert!(!calls_wild(&celts_view(180, 7, 10, 1)));
+        assert!(calls_wild(&celts_view(285, 5, 10, 1)));
+        // Closing Wild (8/10 -> 10/10) fires immediately even with an existing sack/rite camp
+        // (`with_camp = 1`, `sites.len() = 1 < cities = 2`), which previously stalled in SearchBrain.
+        assert!(calls_wild(&celts_view(180, 8, 10, 1)));
     }
 
     #[test]

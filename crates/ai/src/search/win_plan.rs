@@ -644,6 +644,75 @@ fn refine_gold_spending(
     let spent = crate::air::planned_gold_spent(view, orders);
     let mut available_gold = view.economy.gold - spent;
     let net_gpt = view.economy.gold_per_turn.total;
+    let is_swiss = faction == legatum_core::Faction::Switzerland;
+    let hoard = legatum_core::goals::SWISS_HOARD_GOLD;
+    let goal_spec = legatum_core::goals::spec(faction);
+    let swiss_goal = is_swiss
+        && !legatum_core::goals::rule_switched_off(view.rule_experiments, goal_spec.rule)
+        && view.faction_goal.as_ref().is_some_and(|g| g.live);
+    let swiss_strict = swiss_goal
+        && (view.faction_goal.as_ref().is_some_and(|g| g.done)
+            || (net_gpt > 0
+                && view.economy.gold + net_gpt * 35 >= hoard
+                && view
+                    .standings
+                    .iter()
+                    .any(|s| s.team == view.team && s.vp + goal_spec.vp >= s.target)));
+    let swiss_peace_save = swiss_goal
+        && !swiss_strict
+        && ctx.active_wars == 0
+        && ctx.threatened_cities == 0
+        && net_gpt > 0
+        && view.economy.gold >= 2_500
+        && view.economy.gold + net_gpt * 25 >= hoard;
+    let swiss_dec = view
+        .players
+        .iter()
+        .find(|p| p.id == me)
+        .map_or(0, |p| p.decadence_percent);
+    let swiss_interest_at = |gold: i32| -> i32 {
+        if !is_swiss
+            || view
+                .rule_experiments
+                .rule_off(legatum_core::experiments::FactionRule::SwissInterest)
+        {
+            return 0;
+        }
+        let gross = gold.max(0) / legatum_core::data::SWISS_INTEREST_THRESHOLD;
+        gross
+            - legatum_core::economy::decadence_cut(
+                legatum_core::Yields::new(0, 0, gross, 0),
+                swiss_dec,
+            )
+            .gold
+    };
+    let base_interest = swiss_interest_at(view.economy.gold);
+    let swiss_keeps_reserve = |orders: &[Order], after_spend: i32, extra_units: i32| -> bool {
+        let switched = view
+            .cities
+            .iter()
+            .filter(|c| c.owner == me)
+            .filter_map(|c| {
+                let d = c.detail.as_ref().filter(|d| d.resistance <= 0)?;
+                let item = orders.iter().rev().find_map(|o| match *o {
+                    Order::SetProduction { city, item } if city == c.id => Some(item),
+                    _ => None,
+                })?;
+                let ProductionItem::Unit { unit } = item else {
+                    return None;
+                };
+                (data::pays_upkeep(unit)
+                    && d.options
+                        .iter()
+                        .any(|o| o.item == item && o.turns == 1 && o.resource_blocker.is_none()))
+                .then_some(())
+            })
+            .count() as i32;
+        let post_gpt = crate::funding::projected_net_gold(view, orders, extra_units + switched)
+            - base_interest
+            + swiss_interest_at(after_spend);
+        after_spend >= hoard && after_spend + post_gpt >= hoard
+    };
     let upgrade_reserve = if net_gpt < 0 {
         140 + (-net_gpt) * 6
     } else {
@@ -708,7 +777,9 @@ fn refine_gold_spending(
         candidates.sort_by_key(|&(score, cost, uid, _)| (std::cmp::Reverse(score), cost, uid));
 
         for (_, cost, uid, need) in candidates {
-            if available_gold - cost < upgrade_reserve {
+            if available_gold - cost < upgrade_reserve
+                || (swiss_strict && !swiss_keeps_reserve(orders, available_gold - cost, 0))
+            {
                 continue;
             }
             if let Some(res) = need {
@@ -776,15 +847,21 @@ fn refine_gold_spending(
                 let ProductionItem::Unit { unit } = opt.item else {
                     continue;
                 };
-                if !is_military(unit) || unit == UnitKind::Scout {
+                if !is_military(unit)
+                    || unit == UnitKind::Scout
+                    || (is_swiss && data::unit_era_tier(unit) + 1 < view.era_of(me))
+                {
                     continue;
                 }
                 let Some(cost) = opt.buy_cost else {
                     continue;
                 };
+                let extra_units = i32::from(data::pays_upkeep(unit));
                 if opt.buy_block.is_some()
                     || opt.resource_blocker.is_some()
                     || available_gold - cost < mil_buy_reserve
+                    || (swiss_strict
+                        && !swiss_keeps_reserve(orders, available_gold - cost, extra_units))
                 {
                     continue;
                 }
@@ -817,6 +894,7 @@ fn refine_gold_spending(
 
     // Case 2: Large treasury surplus at peace -> invest in highest-ROI Science/Production building.
     let econ_buy_reserve = 220;
+    let techs_done = view.research.current.is_none() && view.research.available.is_empty();
     if available_gold >= 380 && ctx.threatened_cities == 0 {
         let base_prob = i64::from(base.win_prob_bps());
         let mut best_bldg: Option<(i64, i32, legatum_core::CityId, ProductionItem)> = None;
@@ -852,11 +930,16 @@ fn refine_gold_spending(
                 if opt.buy_block.is_some()
                     || opt.resource_blocker.is_some()
                     || available_gold - cost < econ_buy_reserve
+                    || ((swiss_strict || swiss_peace_save)
+                        && !swiss_keeps_reserve(orders, available_gold - cost, 0))
                 {
                     continue;
                 }
                 let stats = data::building_stats_for(faction, building);
                 if stats.yields.science <= 0 && stats.yields.production <= 0 {
+                    continue;
+                }
+                if is_swiss && techs_done && stats.yields.production <= 0 {
                     continue;
                 }
                 let proj = base.with_delta(
@@ -1091,5 +1174,166 @@ mod tests {
             !orders.contains(&Order::UpgradeUnit { unit: UnitId(7) }),
             "{orders:?}"
         );
+    }
+
+    #[test]
+    fn swiss_gold_spending_protects_reserve_and_skips_obsolete_and_post_tech_buys() {
+        use legatum_core::goals::FactionGoalView;
+        use legatum_core::{BuildingKind, CityId, Faction};
+
+        let make_opt = |tpl: &legatum_core::view::ProductionOption, item, cost, turns| {
+            let mut o = tpl.clone();
+            o.item = item;
+            o.buy_cost = Some(cost);
+            o.turns = turns;
+            o.buy_block = None;
+            o.resource_blocker = None;
+            o.supply_need = None;
+            o.upkeep = None;
+            o
+        };
+        let goal = |value, done| {
+            Some(FactionGoalView {
+                value,
+                target: legatum_core::goals::SWISS_HOARD_GOLD,
+                label: String::new(),
+                live: true,
+                done,
+            })
+        };
+
+        let mut view = ViewBuilder::new(20, 14)
+            .faction(Faction::Switzerland)
+            .gold(3_000)
+            .city(1, ME, Hex::new(4, 5), 8)
+            .city(2, ENEMY, Hex::new(14, 5), 6)
+            .unit(7, ME, UnitKind::Spearman, Hex::new(5, 5))
+            .unit(8, ME, UnitKind::Spearman, Hex::new(5, 6))
+            .build();
+        view.turn = 220;
+        view.diplomacy.legacy = false;
+        view.economy.gold_per_turn.total = 100;
+        let tpl = view.cities[0].detail.as_ref().unwrap().options[0].clone();
+        let factory = ProductionItem::Building {
+            building: BuildingKind::Factory,
+        };
+        let inf = ProductionItem::Unit {
+            unit: UnitKind::Infantry,
+        };
+        view.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, factory, 200, 5)];
+        let mut mem = WinPlanMemory::default();
+
+        let upg = |mem: &mut WinPlanMemory, v: &mut PlayerView, cost, incoming: &[Order]| {
+            let u = v.units.iter_mut().find(|u| u.id == UnitId(7)).unwrap();
+            u.upgrade_cost = Some(cost);
+            u.upgrade_to = Some(UnitKind::Pikeman);
+            refine_turn(mem, v, incoming.to_vec()).contains(&Order::UpgradeUnit { unit: UnitId(7) })
+        };
+        let buys = |mem: &mut WinPlanMemory, v: &PlayerView, item| {
+            refine_turn(mem, v, Vec::new()).contains(&Order::BuyItem {
+                city: CityId(1),
+                item,
+            })
+        };
+
+        // 1. Live-goal off/on control: SwissGoal off buys Factory; live pending Reserve holds it.
+        view.faction_goal = None;
+        assert!(buys(&mut mem, &view, factory));
+        view.faction_goal = goal(3_000, false);
+        assert!(!buys(&mut mem, &view, factory));
+
+        // 2. Post-spend interest drop: 5,201 Gold, -1 GPT -> 200 blocked (4,998), 198 allowed (5,000).
+        view.economy.gold = 5_201;
+        view.economy.gold_per_turn.total = -1;
+        view.faction_goal = goal(5_201, true);
+        assert!(!upg(&mut mem, &mut view, 200, &[]));
+        assert!(upg(&mut mem, &mut view, 198, &[]));
+
+        // 2b. Inherited military BuyItem: 5,504 Gold, +4 GPT, 300-Gold Infantry (+3 upkeep) ->
+        //     203-Gold upgrade blocked (4,997), 200-Gold upgrade allowed (5,000).
+        view.economy.gold = 5_504;
+        view.economy.gold_per_turn.total = 4;
+        view.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, inf, 300, 5)];
+        let buy_in = [Order::BuyItem {
+            city: CityId(1),
+            item: inf,
+        }];
+        assert!(!upg(&mut mem, &mut view, 203, &buy_in));
+        assert!(upg(&mut mem, &mut view, 200, &buy_in));
+
+        // 2c. Switched-in 1-turn paid unit via SetProduction: 5,204 Gold, +1 GPT (52 interest),
+        //     banked Infantry at turns==1 (+3 upkeep -> -2 projected, -4 post-interest): 203 blocked
+        //     (4,997), 200 allowed (5,000).
+        view.economy.gold = 5_204;
+        view.economy.gold_per_turn.total = 1;
+        view.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, inf, 300, 1)];
+        let switch_in = [Order::SetProduction {
+            city: CityId(1),
+            item: inf,
+        }];
+        assert!(!upg(&mut mem, &mut view, 203, &switch_in));
+        assert!(upg(&mut mem, &mut view, 200, &switch_in));
+
+        // 3. Wartime military buy upkeep + obsolete Era-1 Spearman filter (with non-Swiss control).
+        let mut war = ViewBuilder::new(20, 14)
+            .faction(Faction::Switzerland)
+            .gold(5_201)
+            .city(1, ME, Hex::new(4, 5), 8)
+            .city(2, ENEMY, Hex::new(10, 5), 6)
+            .unit(9, ENEMY, UnitKind::Infantry, Hex::new(8, 5))
+            .unit(10, ME, UnitKind::Infantry, Hex::new(1, 1))
+            .unit(11, ME, UnitKind::Infantry, Hex::new(1, 2))
+            .build();
+        war.turn = 220;
+        war.diplomacy.legacy = true;
+        war.economy.gold_per_turn.total = 2;
+        war.standings = vec![TeamStanding {
+            team: war.team,
+            members: vec![ME],
+            vp: 20,
+            target: 20,
+            victory_hold: Some(VictoryHold {
+                turns_held: 2,
+                turns_needed: 5,
+            }),
+        }]
+        .into();
+        war.players.iter_mut().find(|p| p.id == ME).unwrap().era = 4;
+        war.faction_goal = goal(5_201, true);
+        let mut war_mem = WinPlanMemory::default();
+        war.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, inf, 200, 5)];
+        assert!(!buys(&mut war_mem, &war, inf));
+        war.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, inf, 197, 5)];
+        assert!(buys(&mut war_mem, &war, inf));
+
+        let spear = ProductionItem::Unit {
+            unit: UnitKind::Spearman,
+        };
+        war.economy.gold = 1_500;
+        war.economy.gold_per_turn.total = 40;
+        war.faction_goal = goal(1_500, false);
+        war.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, spear, 150, 2)];
+        assert!(!buys(&mut war_mem, &war, spear));
+        war.players.iter_mut().find(|p| p.id == ME).unwrap().faction = Faction::Germany;
+        assert!(buys(&mut war_mem, &war, spear));
+
+        // 4. Post-tech pure-Science ResearchLab filter (with non-Swiss control).
+        let lab = ProductionItem::Building {
+            building: BuildingKind::ResearchLab,
+        };
+        view.economy.gold = 1_500;
+        view.economy.gold_per_turn.total = 40;
+        view.faction_goal = goal(1_500, false);
+        view.research.current = None;
+        view.research.available.clear();
+        view.units.clear();
+        view.cities[0].detail.as_mut().unwrap().options = vec![make_opt(&tpl, lab, 200, 5)];
+        assert!(!buys(&mut mem, &view, lab));
+        view.players
+            .iter_mut()
+            .find(|p| p.id == ME)
+            .unwrap()
+            .faction = Faction::Germany;
+        assert!(buys(&mut mem, &view, lab));
     }
 }

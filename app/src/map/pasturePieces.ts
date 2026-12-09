@@ -47,8 +47,9 @@ export async function loadPasturePieces(): Promise<void> {
   }));
 }
 
-/** True when the pasture can be drawn: its sprites and the tree library (the sprite pass that draws it) have loaded. */
-export const pasturePiecesReady = () => sets.pen.length > 0 && sets.detail.length > 0 && treesReady();
+/** True when the pasture can be drawn: pens, details and the tree library (plus a shelter for Ranch) have loaded. */
+export const pasturePiecesReady = (upgraded = false) =>
+  sets.pen.length > 0 && sets.detail.length > 0 && (!upgraded || sets.shelter.length > 0) && treesReady();
 
 /** A placed piece: its sprite and its foot in world offsets from the hex centre. */
 export type PastureSpot = { piece: MillPiece; dx: number; dy: number };
@@ -58,10 +59,12 @@ const pick = (list: MillPiece[], tile: number, k: number, salt: number) => list[
 /**
  * A pasture hex's pieces, stable per tile: one fence pen as the anchor piece (stepped `shift` sideways away from
  * a city banner), plus either one small shelter + one detail (roughly half of pasture hexes) or two low details
- * (the other half, keeping pastures quiet and open over their painted meadow wash).
+ * (the other half, keeping pastures quiet and open over their painted meadow wash). A Ranch (`upgraded`) keeps
+ * every piece the plain Pasture shows in the same place and ensures the small shelter is always present (still
+ * at most one building per hex).
  */
-export function pastureLayout(tile: number, shift = 0): PastureSpot[] {
-  if (!pasturePiecesReady()) return [];
+export function pastureLayout(tile: number, shift = 0, upgraded = false): PastureSpot[] {
+  if (!pasturePiecesReady(upgraded)) return [];
   const flip = rnd(tile, 9, 500) < 0.5 ? -1 : 1;
   // Anchor piece: the fenced paddock pen near centre, slightly below the Cattle medallion.
   const out: PastureSpot[] = [{ piece: pick(sets.pen, tile, 0, 501), dx: shift - flip * HEX_SIZE * 0.06, dy: HEX_SIZE * 0.06 }];
@@ -77,5 +80,11 @@ export function pastureLayout(tile: number, shift = 0): PastureSpot[] {
   const dIdx = (Math.floor(rnd(tile, 0, 506) * sets.detail.length) + 1 + Math.floor(rnd(tile, 2, 509) * Math.max(1, sets.detail.length - 1))) % sets.detail.length;
   const secondDetail = withShelter ? pick(sets.detail, tile, 1, 510) : sets.detail[dIdx];
   out.push({ piece: secondDetail, dx: shift + flip * Math.cos(a2) * r2 * 1.12, dy: Math.sin(a2) * r2 * 0.65 + HEX_SIZE * 0.08 });
+  // Ranch always shows the small shelter; if the plain Pasture had no shelter, append it without moving existing pieces.
+  if (upgraded && !withShelter && sets.shelter.length > 0) {
+    const a3 = Math.PI * (1.28 + rnd(tile, 3, 511) * 0.28);
+    const r3 = HEX_SIZE * (0.31 + rnd(tile, 3, 512) * 0.07);
+    out.push({ piece: pick(sets.shelter, tile, 0, 505), dx: shift - flip * Math.cos(a3) * r3 * 1.12, dy: Math.sin(a3) * r3 * 0.62 + HEX_SIZE * 0.04 });
+  }
   return out;
 }

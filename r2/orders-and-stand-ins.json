@@ -1,0 +1,132 @@
+{
+  "save_turn": 6,
+  "stand_ins": [
+    {
+      "seats": [
+        1
+      ],
+      "turn": 1
+    },
+    {
+      "seats": [
+        1
+      ],
+      "turn": 2
+    },
+    {
+      "seats": [
+        1
+      ],
+      "turn": 3
+    }
+  ],
+  "seat": 1,
+  "turns": [
+    {
+      "turn": 1,
+      "orders": [
+        {
+          "tech": "Masonry",
+          "type": "SetResearch"
+        },
+        {
+          "city": 2,
+          "item": {
+            "building": "Granary",
+            "kind": "Building"
+          },
+          "type": "SetProduction"
+        },
+        {
+          "to": {
+            "q": 11,
+            "r": 12
+          },
+          "type": "MoveUnit",
+          "unit": 3
+        },
+        {
+          "to": {
+            "q": 16,
+            "r": 10
+          },
+          "type": "MoveUnit",
+          "unit": 4
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "orders": [
+        {
+          "techs": [
+            "Masonry",
+            "Currency",
+            "Irrigation",
+            "BronzeWorking",
+            "Writing",
+            "Sailing"
+          ],
+          "type": "SetResearchQueue"
+        },
+        {
+          "to": {
+            "q": 10,
+            "r": 13
+          },
+          "type": "MoveUnit",
+          "unit": 3
+        },
+        {
+          "to": {
+            "q": 16,
+            "r": 10
+          },
+          "type": "MoveUnit",
+          "unit": 4
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "orders": [
+        {
+          "to": {
+            "q": 10,
+            "r": 14
+          },
+          "type": "MoveUnit",
+          "unit": 3
+        },
+        {
+          "path": [
+            {
+              "q": 16,
+              "r": 10
+            }
+          ],
+          "stop_on_block": true,
+          "to": {
+            "q": 16,
+            "r": 10
+          },
+          "type": "MoveUnitPath",
+          "unit": 4
+        }
+      ]
+    },
+    {
+      "turn": 4,
+      "orders": [
+        {
+          "type": "SleepUnit",
+          "unit": 4
+        }
+      ]
+    },
+    {
+      "turn": 5,
+      "orders": []
+    }
+  ]
+}

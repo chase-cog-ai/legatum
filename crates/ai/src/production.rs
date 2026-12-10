@@ -462,6 +462,14 @@ const GARRISON_FLOOR_VALUE: i32 = 2200;
 /// every other city's build, because its fall ends the capitals victory race for us.
 const CAPITAL_PRESSED_VALUE: i32 = 4000;
 
+/// Walls, their higher tiers, an upgrade or repair, and the Walls of Constantinople: work that
+/// core holds while the city is under attack (`rules::cities::walls_work_blocked`).
+fn is_walls_work(item: ProductionItem) -> bool {
+    matches!(item, ProductionItem::Building { building }
+        if data::building_family(building) == BuildingKind::Walls
+            || matches!(building, BuildingKind::UpgradeWalls | BuildingKind::WallsOfConstantinople))
+}
+
 fn item_is_settler(item: Option<ProductionItem>) -> bool {
     item == Some(ProductionItem::Unit {
         unit: UnitKind::Settler,
@@ -2765,7 +2773,8 @@ impl Planner<'_> {
             return None;
         }
         let d = c.detail.as_ref()?;
-        if item_is_settler(d.producing) {
+        // Walls work waits while the city is under attack (`rules::cities::walls_work_blocked`).
+        if d.walls_blocked || item_is_settler(d.producing) {
             return None;
         }
         let walls = ProductionItem::Building {
@@ -3059,7 +3068,11 @@ impl Planner<'_> {
             // city shields it), then Walls, which end the rush era. Gene `walls_under_way`:
             // Walls already under way are finished, and a shooter two hexes out counts.
             let walls_kept = self.hard_defense() && self.decisions.walls_under_way > 0;
+            // Walls work waits while the city is under attack (`rules::cities::walls_work_blocked`):
+            // build something that can finish instead.
+            let walls_blocked = c.detail.as_ref().is_some_and(|d| d.walls_blocked);
             if walls_kept
+                && !walls_blocked
                 && let Some(item @ ProductionItem::Building { building }) =
                     c.detail.as_ref().and_then(|d| d.producing)
                 && data::building_family(building) == BuildingKind::Walls
@@ -3077,7 +3090,10 @@ impl Planner<'_> {
             };
             // Gene `swiss_playbook`: the Redoubt first; Gold buys the shooter if an attack
             // actually comes (`buy_emergency_defender`, door defense).
-            let first = if shooter_here || self.walls_beat_arrival(c) || self.redoubt_garrison() {
+            let first = if shooter_here
+                || (!walls_blocked && self.walls_beat_arrival(c))
+                || self.redoubt_garrison()
+            {
                 None
             } else {
                 composition::RANGED_LADDER
@@ -3092,7 +3108,7 @@ impl Planner<'_> {
             if let Some(item) = first.or_else(|| {
                 c.detail
                     .as_ref()
-                    .is_some_and(|d| d.options.iter().any(|o| o.item == walls))
+                    .is_some_and(|d| !d.walls_blocked && d.options.iter().any(|o| o.item == walls))
                     .then_some(walls)
             }) {
                 return self.early_choice(item, "anticipatory defense: shooter or Walls");
@@ -3427,6 +3443,12 @@ impl Planner<'_> {
             }
             if matches!(opt.item, ProductionItem::Project { .. }) {
                 self.record_option_gate(opt.item, "routine production skips Projects");
+                continue;
+            }
+            // Walls work cannot complete while the city is under attack
+            // (`rules::cities::walls_work_blocked`); its Production would only wait.
+            if d.walls_blocked && is_walls_work(opt.item) {
+                self.record_option_gate(opt.item, "Walls work waits while under attack");
                 continue;
             }
             if !self.opening_allows_optional_military(opt.item) {
@@ -8258,6 +8280,22 @@ mod aztecs_tests {
         assert!(!walls_ordered(&frontier, Some(&stock)));
         // Twenty hexes off it is not a frontier.
         assert!(!walls_ordered(&view(off(25, 5)), Some(&params)));
+        // Under attack, Walls work is paused: the frontier city builds something else.
+        let mut blocked = view(off(12, 5));
+        let d = blocked.cities[0].detail.as_mut().unwrap();
+        d.walls_blocked = true;
+        assert!(d.options.iter().any(|o| o.item == walls));
+        assert!(d.options.iter().any(|o| o.item != walls));
+        assert!(!walls_ordered(&blocked, Some(&params)));
+        let mut brain =
+            ScriptedBrain::with_params(Faction::Aztecs, 42, ME, AiDifficulty::Hard, &params);
+        assert!(brain.orders(&blocked).iter().any(|o| matches!(
+            o,
+            Order::SetProduction {
+                city: CityId(1),
+                ..
+            }
+        )));
     }
 
     #[test]

@@ -10,3 +10,5 @@ Lessons:
 - Do not flip the seat to an AI player in the setup to get this: that changes the save, the seat list and who may rejoin.
 - A host test that used a disconnect as a way to "end the turn with no orders" now gets the stand-in's orders; such a test keeps both seats connected instead.
 - Two host saves of the same game are never byte-equal (the seat credentials are random), so a determinism test compares the parsed states.
+
+Review of PR 960 (2026-12-10) added two limits. The stand-in's diplomacy is dropped (`session.rs::stand_in_may_order`: war, broken treaties, coalition pledges, treaty proposals, answers and withdrawals), because an absence can last hours and the player would come back bound by them. And the recording lists the turns and seats it played (`Recording::stand_ins`), because the seat stays `human` in the metadata and recorded human games feed AI analysis; `tools/games/analyse_games.py` says so in the facts sheet.

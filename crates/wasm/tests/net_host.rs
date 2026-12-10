@@ -929,7 +929,11 @@ fn hard_ai_stands_in_for_an_absent_player_until_they_rejoin() {
     assert_eq!(view.turn, 6);
     a.seats(|s| s[1]["connected"] == true && s[1]["stand_in"] == false);
     a.ready(true);
-    assert_eq!(server.status()["turn"], 6, "the turn waits for him again");
+    assert_eq!(
+        server.status()["turn"],
+        6,
+        "the turn waits for the player again"
+    );
     b.ready(true);
     a.turn(7, 0);
     b.turn(7, 1);
@@ -950,7 +954,10 @@ fn orders_staged_before_leaving_are_played_instead_of_the_stand_in() {
     a.ready(true);
     a.turn(2, 0);
     let state = game_json::parse_state(&server.save()).unwrap();
-    assert!(!state.units.contains_key(&unit), "his own order resolved");
+    assert!(
+        !state.units.contains_key(&unit),
+        "the player's own order resolved"
+    );
     assert!(
         state.player(PlayerId(1)).researching.is_none(),
         "and nothing was added to it"

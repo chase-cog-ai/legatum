@@ -136,6 +136,20 @@ pub struct Session {
     stand_ins: BTreeMap<PlayerId, legatum_ai::ScriptedBrain>,
 }
 
+/// War and treaties stay with the absent player, who would come back bound by them: the
+/// stand-in builds, researches, moves and defends only.
+fn stand_in_may_order(order: &Order) -> bool {
+    !matches!(
+        order,
+        Order::DeclareWar { .. }
+            | Order::BreakTreaty { .. }
+            | Order::ProposeTreaty { .. }
+            | Order::Coalition { .. }
+            | Order::RespondToProposal { .. }
+            | Order::WithdrawProposal { .. }
+    )
+}
+
 impl Session {
     /// A new game. `brain_for` picks the brain of each non-human player (by id).
     pub fn new(setup: &GameSetup, brain_for: impl Fn(PlayerId) -> BrainKind) -> Self {
@@ -269,10 +283,17 @@ impl Session {
                 AiDifficulty::Hard,
             )
         });
-        brain.orders(&legatum_core::player_view(state, player))
+        let mut orders = brain.orders(&legatum_core::player_view(state, player));
+        orders.retain(stand_in_may_order);
+        orders
     }
 
     /// The player is back: the next absence starts a fresh stand-in.
+    #[cfg(test)]
+    pub(crate) fn has_stand_in(&self, player: PlayerId) -> bool {
+        self.stand_ins.contains_key(&player)
+    }
+
     pub fn end_stand_in(&mut self, player: PlayerId) {
         self.stand_ins.remove(&player);
     }
@@ -626,6 +647,36 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stand_in_never_orders_war_or_treaties() {
+        let team = legatum_core::TeamId(1);
+        assert!(!stand_in_may_order(&Order::DeclareWar {
+            against: team,
+            breach: false,
+        }));
+        assert!(!stand_in_may_order(&Order::RespondToProposal {
+            proposal: legatum_core::diplomacy::ProposalId(1),
+            accept: true,
+            explanation: None,
+        }));
+        assert!(stand_in_may_order(&Order::SetResearch {
+            tech: legatum_core::TechId::Masonry,
+        }));
+        // Whatever Hard plans for an absent seat, none of it is diplomacy.
+        let setup = GameSetup::standard(
+            51,
+            [legatum_core::Faction::Athens, legatum_core::Faction::India],
+        );
+        let mut session = Session::new(&setup, |_| BrainKind::Scripted);
+        for _ in 0..20 {
+            let mut orders = session.ai_orders();
+            let stood = session.stand_in_orders(PlayerId(1));
+            assert!(!stood.is_empty() && stood.iter().all(stand_in_may_order));
+            orders.insert(PlayerId(1), stood);
+            session.step(&orders);
+        }
+    }
 
     #[test]
     fn saved_auto_fire_uses_the_ai_target_and_holds_without_orders() {

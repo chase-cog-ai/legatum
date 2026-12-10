@@ -41,10 +41,11 @@ export function awayLine(away: AwayPlayer[], when: 'until' | 'turn'): string {
     const who = namesList(group.map((a) => a.name));
     const empires = namesList(group.map((a) => a.empire));
     const verb = one ? 'is' : 'are';
-    const does = standIn ? `A Hard AI plays ${empires}` : `${empires} get${one ? 's' : ''} no orders`;
-    return when === 'until'
-      ? `${who} ${verb} not connected. ${does} until ${one ? who : 'they'} rejoin${one ? 's' : ''}.`
-      : `${who} ${verb} not connected, so ${standIn ? `a Hard AI plays ${empires}` : does} this turn.`;
+    const no = `${empires} get${one ? 's' : ''} no`;
+    if (when === 'turn') return `${who} ${verb} not connected, so ${standIn ? `a Hard AI plays ${empires}` : `${no} orders`} this turn.`;
+    return standIn
+      ? `${who} ${verb} not connected, so a Hard AI plays ${empires} until ${one ? who : 'they'} rejoin${one ? 's' : ''}.`
+      : `${who} ${verb} not connected, so ${no} new orders.`;
   };
   return [line(away.filter((a) => a.standIn), true), line(away.filter((a) => !a.standIn), false)].filter(Boolean).join(' ');
 }

@@ -641,6 +641,7 @@ div.seat {
 .seat-ready.away {
   color: var(--muted);
   border-style: dashed;
+  white-space: nowrap;
 }
 /* Back sits close under the doors, so the worst case (Resume, a notice and the name) fits at 1000x600. */
 .title-actions .mp-doors + .btn.quiet:not(.big) {

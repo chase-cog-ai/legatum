@@ -183,7 +183,7 @@ struct Seat {
     connection: Option<ConnectionId>,
     joined: bool,
     /// The seat's player was connected and dropped out, and nobody has taken the seat since: a
-    /// Hard AI plays for him (`Game::stand_in`). Not saved, and cleared when the host removes
+    /// Hard AI plays for the player (`Game::stand_in`). Not saved, and cleared when the host removes
     /// the player or opens the seat, since then nobody is coming back to it.
     away: bool,
     token: Option<String>,
@@ -785,6 +785,8 @@ impl Host {
             s.away = false;
             s.orders.clear();
             s.observer_perspective = None;
+            let player = s.player;
+            game.session.end_stand_in(player);
             return Ok(());
         }
         if let ClientMessage::ContinueAfterVictory { game_id } = &message {
@@ -842,7 +844,9 @@ impl Host {
             s.away = false;
             s.joined_at = None;
             s.observer_perspective = None;
+            let player = s.player;
             let old = s.connection.take();
+            game.session.end_stand_in(player);
             if let Some(old) = old {
                 self.close_connection(old, "removed", "The host removed you from this game.");
             }
@@ -1276,8 +1280,10 @@ impl Host {
             })
             .collect();
         let mut orders = game.session.ai_orders();
+        let mut stood_in = Vec::new();
         for i in 0..game.seats.len() {
             let staged = if game.stand_in(&game.seats[i]) {
+                stood_in.push(game.seats[i].player.0);
                 game.session.stand_in_orders(game.seats[i].player)
             } else {
                 std::mem::take(&mut game.seats[i].orders)
@@ -1287,7 +1293,11 @@ impl Host {
         }
         game.turn_deadline = None;
         game.turn_seconds_left = None;
+        let turn = game.session.state.turn;
         let events = game.session.step(&orders);
+        if let Some(history) = &mut game.session.history {
+            history.record_stand_ins(turn, stood_in);
+        }
         let state = &game.session.state;
         self.save = Some(game.save_json());
         if let Some(history) = game.session.history.as_ref().filter(|h| {
@@ -2767,8 +2777,13 @@ mod tests {
             );
         }
         assert!(host.game.as_ref().unwrap().seats[1].orders.is_empty());
+        fn session(host: &Host) -> &Session {
+            &host.game.as_ref().unwrap().session
+        }
+        assert!(session(&host).has_stand_in(away));
         let (b, _rb) = peer(&mut host);
         join_as(&mut host, b, 1, "Bo");
+        assert!(!session(&host).has_stand_in(away));
         for id in [a, b] {
             let m = ready(&host, true);
             host.message(id, m).unwrap();
@@ -2776,8 +2791,27 @@ mod tests {
         assert_eq!(host.game.as_ref().unwrap().session.state.turn, 5);
         assert!(
             resolved(&host).is_empty(),
-            "back in his seat, his empty turn is his own"
+            "back in the seat, the player's empty turn is the player's own"
         );
+        // The recording marks the three turns Hard played, and only those.
+        let marked: Vec<(u32, Vec<u8>)> = session(&host)
+            .history
+            .as_ref()
+            .unwrap()
+            .stand_ins
+            .iter()
+            .map(|s| (s.turn, s.seats.clone()))
+            .collect();
+        assert_eq!(marked, [(1, vec![1]), (2, vec![1]), (3, vec![1])]);
+        session(&host).history.as_ref().unwrap().validate().unwrap();
+        // Removing an away player drops the brain too.
+        host.disconnect(b);
+        let m = ready(&host, true);
+        host.message(a, m).unwrap();
+        assert!(session(&host).has_stand_in(away));
+        host.message(a, ClientMessage::GameRemove { seat: 1 })
+            .unwrap();
+        assert!(!session(&host).has_stand_in(away));
     }
 
     #[test]

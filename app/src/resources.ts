@@ -1,7 +1,7 @@
 // Map resources (G11 increment 1): display data exported from crates/core/src/resources.rs by
 // crates/ai/tests/ui_rules.rs, plus the words the UI uses for them. The core is authoritative.
 import { IMPROVEMENT_INFO, RULES, TECH_NAME, forgesName, itemName, pluralUnit } from './data';
-import { improvementGain, improvementKindFor, improvementRailwaysBonus, improvementUpgradeYields } from './improvements';
+import { improvementGain, improvementKindFor, improvementProductionBonusTech, improvementUpgradeYields } from './improvements';
 import { empireOfPlayer, PEOPLE_NAME } from './empires';
 import { distance, hexAt } from './hex';
 import { terrainYields } from './settlement';
@@ -39,7 +39,7 @@ export const RESOURCE_USERS: Partial<Record<Resource, string>> = {
   Iron: 'your Classical and Medieval units, Forges and Universities',
   Niter: 'your gunpowder units and Banks',
   Coal: 'your Industrial units and Factories',
-  Oil: 'your Machine Age, World War and Modern units, aircraft and Research Labs',
+  Oil: 'your Machine Age, World War and Modern units, aircraft, Stock Exchanges and Research Labs',
   Silicon: 'your Future units',};
 
 /** Who needs a resource, in the viewer's faction's building names. */
@@ -54,15 +54,15 @@ export function resourceUsersThisEra(resource: Resource, era: number, faction?: 
       : `${forges}, Universities, Siege and Iron units from earlier eras`;
   if (resource === 'Niter') return era === 3 ? 'Musketmen, Arquebusiers, Cuirassiers and Banks' : 'Banks and gunpowder units from earlier eras';
   if (resource === 'Coal') return era === 4 ? 'Riflemen, Field Cannons, Cavalry and Factories' : 'Factories and Industrial units from earlier eras';
-  if (resource === 'Oil') return era === 5 ? 'Trench Infantry, Howitzers, Early Tanks and Biplanes'
-    : era === 6 ? 'Infantry, Artillery, Tanks, Fighters, Bombers and Research Labs'
-      : era === 7 ? 'Mechanised Infantry, Rocket Artillery, Main Battle Tanks, Jet Fighters, Jet Bombers and Research Labs' : 'Research Labs and Oil units from earlier eras';
+  if (resource === 'Oil') return era === 5 ? 'Trench Infantry, Howitzers, Early Tanks, Biplanes and Stock Exchanges'
+    : era === 6 ? 'Infantry, Artillery, Tanks, Fighters, Bombers, Stock Exchanges and Research Labs'
+      : era === 7 ? 'Mechanised Infantry, Rocket Artillery, Main Battle Tanks, Jet Fighters, Jet Bombers, Stock Exchanges and Research Labs' : 'Stock Exchanges, Research Labs and Oil units from earlier eras';
   if (resource === ERA_RESOURCES[ERA_RESOURCES.length - 1]) return 'Hunter-Killers, Combat Drones, Autonomous Armour and Stealth aircraft';
   return 'bonus Gold on a worked Copper tile';
 }
 
 /** The building tiers that use supply, lowest era first (core `SUPPLY_TIERS`; also the order of `SupplyUser`). */
-export const SUPPLY_TIERS: BuildingKind[] = (['Market', 'Forge', 'University', 'Bank', 'Factory', 'ResearchLab'] as BuildingKind[]).filter((b) => b in BUILDING_NEEDS);
+export const SUPPLY_TIERS: BuildingKind[] = (['Market', 'Forge', 'University', 'Bank', 'Factory', 'StockExchange', 'ResearchLab'] as BuildingKind[]).filter((b) => b in BUILDING_NEEDS);
 
 export const isStrategic = (r: Resource): boolean => RESOURCE_INFO[r].class === 'Strategic';
 
@@ -75,11 +75,6 @@ const YIELD_WORD: [keyof Yields, string][] = [
   ['gold', 'Gold'],
   ['science', 'Science'],
 ];
-
-/** "+1 Production" */
-function bonusText(r: Resource, b: Yields = RESOURCE_INFO[r].bonus): string {
-  return YIELD_WORD.filter(([k]) => b[k]).map(([k, w]) => `+${b[k]} ${w}`).join(', ');
-}
 
 /** "Uses 1 Iron" */
 export const needText = (r: Resource): string => `Uses 1 ${RESOURCE_INFO[r].name}`;
@@ -209,7 +204,8 @@ export const supplyRuleText = (r: Resource, faction?: string): string => `Each $
 export function resourceBenefitLines(r: Resource, known: readonly TechId[], faction?: string): string[] {
   const info = RESOURCE_INFO[r];
   const gain = nileYields(faction, improvementGain(r, known));
-  const lines = YIELD_WORD.some(([k]) => gain[k]) ? [`${bonusText(r, gain)} with ${aWorks(r)}`] : info.class === 'Strategic' ? [] : ['Nothing to build here: you have no Production'];
+  const bonus = YIELD_WORD.filter(([k]) => gain[k]).map(([k, word]) => `+${gain[k]} ${word}`).join(', ');
+  const lines = bonus ? [`${bonus} with ${aWorks(r)}`] : info.class === 'Strategic' ? [] : ['Nothing to build here: you have no Production'];
   if (info.class === 'Strategic') lines.push(`Supplies ${supplyPerDeposit(faction)} ${info.name} inside your borders, ${supplyPerDeposit(faction) + supplyPerMine(faction)} with ${aWorks(r)}`);
   return lines;
 }
@@ -225,10 +221,10 @@ const ZERO: Yields = { food: 0, production: 0, gold: 0, science: 0 };
 /** A resource's worked-tile bonus (the view only lists resources the viewer knows). */
 const resourceBonus = (r: Resource | null | undefined): Yields => (r ? RESOURCE_INFO[r].bonus : ZERO);
 
-/** An improved resource's bonus, with the upgrade's extra yield and Steam Power's Mine bonus when applicable. */
+/** An improved resource's bonus, with the upgrade's extra yield and a technology's +1 Production (Steam Power on Mines, Horsemanship on Pastures) when applicable. */
 function improvedTileBonus(r: Resource, upgraded: boolean, railways = false): Yields {
   const b = resourceBonus(r), up = upgraded ? improvementUpgradeYields(r) : ZERO;
-  const rails = railways && improvementRailwaysBonus(r) ? 1 : 0;
+  const rails = railways && improvementProductionBonusTech(r) ? 1 : 0;
   return { food: b.food + up.food, production: b.production + up.production + rails, gold: b.gold + up.gold, science: b.science + up.science };
 }
 
@@ -259,9 +255,11 @@ export function tileYields(faction: Faction, tile: Pick<TileView, 'terrain' | 'r
   return nileYields(faction, { food: t.food + riverFood + b.food, production: t.production + b.production, gold: t.gold + b.gold, science: t.science + b.science });
 }
 
-/** The Nile (core `economy::nile`): Egypt's Food gains 50% and it has no Production. Other factions' yields pass through. */
+/** The Nile (core `economy::nile`) and Inca Mit'a (core `economy::mita_city`): Egypt has no Production (+50% Food); Inca has no Gold (+25% Production). */
 export function nileYields(faction: Faction | string | undefined, y: Yields): Yields {
-  return faction === 'Egypt' ? { ...y, food: Math.floor((y.food * RULES.egyptNileFoodPercent) / 100), production: 0 } : y;
+  if (faction === 'Egypt') return { ...y, food: Math.floor((y.food * RULES.egyptNileFoodPercent) / 100), production: 0 };
+  if (faction === 'Inca') return { ...y, production: y.production + Math.floor((y.production * RULES.incaMitaProductionPercent) / 100), gold: 0 };
+  return y;
 }
 
 /** What the viewer has seen of a resource's deposits that it could still take: held by another empire, or nobody's. */

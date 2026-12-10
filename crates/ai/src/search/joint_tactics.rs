@@ -690,9 +690,30 @@ fn fast_tactical_orders_state(
     out
 }
 
+/// Tactical unit preservation & veteran-valuation weights derived from `DecisionParams`.
+#[derive(Clone, Copy, Debug)]
+struct PreservationWeights {
+    own_loss_pct: i64,
+    veteran_value_pct: i64,
+}
+
+impl PreservationWeights {
+    fn from_decisions(d: &crate::DecisionParams) -> Self {
+        Self {
+            own_loss_pct: i64::from(d.unit_preservation.max(100)),
+            veteran_value_pct: i64::from(d.veteran_value_percent.max(0)),
+        }
+    }
+
+    fn effective_cost(self, base_cost: i32, level: u8) -> i64 {
+        i64::from(base_cost.max(1)) * (100 + i64::from(level) * self.veteran_value_pct) / 100
+    }
+}
+
 /// Tactical evaluation of an arena rollout outcome in Production-equivalent points.
 /// When `value_ctx` is `Some` (Layer 3 `SearchConfig::value_fn`), adds a calibrated
 /// win-probability bonus from the arena's net city, population, capital, and army deltas.
+#[allow(clippy::too_many_arguments)]
 fn score_arena(
     start: &GameState,
     end: &GameState,
@@ -701,6 +722,7 @@ fn score_arena(
     center_arena: Hex,
     decided_turn: Option<u32>,
     value_ctx: Option<&super::value_fn::PositionFeatures>,
+    preservation: PreservationWeights,
 ) -> i64 {
     let mut total = 0i64;
     let early_turns = i64::from(HORIZON + 1 - decided_turn.unwrap_or(HORIZON + 1).min(HORIZON + 1));
@@ -765,21 +787,29 @@ fn score_arena(
         }
     }
 
-    // 2. Symmetric unit kills & HP deltas (Production cost + kill conversion bonus).
+    // 2. Unit kills & HP deltas (veteran-adjusted Production cost + asymmetric own-loss preservation).
     for u in start.units.values().filter(|u| is_combat_unit(u.kind)) {
-        let stats = data::unit_stats_for(start.player(u.owner).faction, u.kind);
-        let cost = i64::from(stats.cost);
+        let u_faction = start.player(u.owner).faction;
+        let stats = data::unit_stats_for(u_faction, u.kind);
+        let u_level = legatum_core::rules::promotion::level_for_rules(
+            start.setup.rule_experiments.faction_rules_off,
+            u_faction,
+            u.xp,
+        );
+        let cost = preservation.effective_cost(stats.cost, u_level);
         let army_val = stats.strength.max(stats.ranged) * 10;
         let end_u = end.units.get(&u.id).filter(|e| e.owner == u.owner);
         if u.owner == me {
             match end_u {
                 None => {
-                    total -= cost + 25;
+                    total -= (cost + 25) * preservation.own_loss_pct / 100;
                     d_own_army -= army_val;
                 }
                 Some(e) => {
                     let hp_lost = i64::from(u.hp - e.hp);
-                    total -= cost * hp_lost * 75 / (i64::from(data::UNIT_HP) * 100);
+                    total -= (cost * hp_lost * 75 / (i64::from(data::UNIT_HP) * 100))
+                        * preservation.own_loss_pct
+                        / 100;
                     d_own_army -= army_val * (u.hp - e.hp) / data::UNIT_HP;
                     // Small positional progress incentive on Attack so units don't stall.
                     if theater.kind == TheaterKind::Attack {
@@ -871,6 +901,7 @@ fn rollout_one(
     foe_t1: &BTreeMap<PlayerId, Vec<Order>>,
     dice_seed: u64,
     value_ctx: Option<&super::value_fn::PositionFeatures>,
+    preservation: PreservationWeights,
 ) -> i64 {
     let mut s = arena.clone();
     s.dice_seed = Some(dice_seed);
@@ -913,7 +944,16 @@ fn rollout_one(
             }
         }
     }
-    score_arena(arena, &s, me, theater, center_arena, decided, value_ctx)
+    score_arena(
+        arena,
+        &s,
+        me,
+        theater,
+        center_arena,
+        decided,
+        value_ctx,
+        preservation,
+    )
 }
 
 /// Evaluate a candidate Turn-1 order vector on `n_samples` CRN seeds (alternating Hard/Sortie foe).
@@ -930,6 +970,7 @@ fn eval_candidate(
     n_samples: usize,
     budget_left: &mut usize,
     value_ctx: Option<&super::value_fn::PositionFeatures>,
+    preservation: PreservationWeights,
 ) -> i64 {
     let mut combined = Vec::with_capacity(base_other.len() + unit_orders.len());
     combined.extend_from_slice(base_other);
@@ -951,6 +992,7 @@ fn eval_candidate(
             foe_t1,
             seed,
             value_ctx,
+            preservation,
         );
         *budget_left -= 1;
     }
@@ -983,6 +1025,7 @@ fn unit_portfolio(
     theater: &Theater,
     hard_order: &Order,
     pinned: bool,
+    preservation: PreservationWeights,
 ) -> Vec<Order> {
     let Some(u) = arena_view.units.iter().find(|u| u.id == unit) else {
         return vec![hard_order.clone()];
@@ -1151,9 +1194,13 @@ fn unit_portfolio(
             push_unique(Order::MoveUnit { unit, to: adv });
         }
 
-        // Best retreat/safe tile (only when critically wounded or ranged unit adjacent to melee).
+        // Best retreat/safe tile (graded smoothly with preservation/veteran weights, or ranged adjacent to melee).
         let adj_enemy = foes.iter().any(|e| e.pos.distance(u.pos) == 1);
-        if u.hp < 50 || (u.ranged > 0 && adj_enemy) {
+        let pres_bonus = ((preservation.own_loss_pct - 100) / 4).clamp(0, 20) as i32;
+        let vet_bonus =
+            ((i64::from(u.level) * preservation.veteran_value_pct) / 7).clamp(0, 15) as i32;
+        let retreat_hp = 50 + pres_bonus + vet_bonus;
+        if u.hp < retreat_hp || (u.ranged > 0 && adj_enemy) {
             let safety = |h: Hex| foes.iter().map(|e| e.pos.distance(h)).min().unwrap_or(99);
             if let Some(&ret) = dist_cost
                 .keys()
@@ -1175,9 +1222,10 @@ fn unit_portfolio(
         }
         _ => false,
     };
+    let heal_hp = 55 + ((preservation.own_loss_pct - 100) / 4).clamp(0, 20) as i32;
     if !hard_is_non_attack_move || u.hp <= 45 {
         push_unique(Order::SkipUnit { unit });
-        if u.hp < 55 {
+        if u.hp < heal_hp {
             push_unique(Order::SleepUnit {
                 unit,
                 until_healed: true,
@@ -1196,6 +1244,7 @@ fn squad_restarts(
     theater: &Theater,
     hard_unit_orders: &[Order],
     pinned_units: &BTreeSet<UnitId>,
+    fixed_units: &BTreeSet<UnitId>,
 ) -> Vec<(&'static str, Vec<Order>)> {
     let me = arena_view.me;
     let faction = arena.state.player(me).faction;
@@ -1223,6 +1272,9 @@ fn squad_restarts(
             .iter()
             .zip(hard_unit_orders)
             .map(|(id, hard_o)| {
+                if fixed_units.contains(id) {
+                    return hard_o.clone();
+                }
                 by_id
                     .get(id)
                     .map_or_else(|| hard_o.clone(), |u| f(u, hard_o))
@@ -1411,6 +1463,7 @@ pub(crate) fn choose(
     let value_feats = config
         .value_fn
         .then(|| super::value_fn::PositionFeatures::extract(view));
+    let preservation = PreservationWeights::from_decisions(&brain.planner_decisions());
 
     // Pinned units: occupation-locked units OR garrisons currently defending a threatened own city.
     let mut pinned_positions: BTreeSet<Hex> = view
@@ -1437,6 +1490,29 @@ pub(crate) fn choose(
         .filter(|u| u.owner == view.me && pinned_positions.contains(&u.pos))
         .map(|u| u.id)
         .collect();
+    let mut fixed_units: BTreeSet<UnitId> = BTreeSet::new();
+    if view.faction_of(view.me) == legatum_core::Faction::Rome {
+        for o in &scripted {
+            if let Order::FoundCity { unit, .. }
+            | Order::UpgradeUnit { unit, .. }
+            | Order::UpgradeSiege { unit, .. } = o
+            {
+                fixed_units.insert(*unit);
+            }
+        }
+        let own_cities = view.cities.iter().filter(|c| c.owner == view.me).count();
+        if own_cities <= 3 {
+            for &uid in &brain.rome_founders_now {
+                if let Some(&site) = brain.campaigns.rome_found_sites.get(&uid)
+                    && scripted.iter().any(
+                        |o| matches!(o, Order::MoveUnit { unit, to } if *unit == uid && *to == site),
+                    )
+                {
+                    fixed_units.insert(uid);
+                }
+            }
+        }
+    }
 
     let mut summary_options: Vec<SearchOption> = Vec::new();
     let mut any_changed = false;
@@ -1502,6 +1578,7 @@ pub(crate) fn choose(
             theater,
             &hard_unit_orders,
             &pinned_units,
+            &fixed_units,
         );
         let hard_score = eval_candidate(
             &arena.state,
@@ -1515,6 +1592,7 @@ pub(crate) fn choose(
             SEARCH_SAMPLES,
             &mut budget,
             value_feats.as_ref(),
+            preservation,
         );
         let mut best_orders = restarts[0].1.clone();
         let mut best_score = hard_score;
@@ -1536,6 +1614,7 @@ pub(crate) fn choose(
                 SEARCH_SAMPLES,
                 &mut budget,
                 value_feats.as_ref(),
+                preservation,
             );
             if sc > best_score {
                 best_score = sc;
@@ -1550,6 +1629,9 @@ pub(crate) fn choose(
             .iter()
             .zip(&hard_unit_orders)
             .map(|(&uid, hard_o)| {
+                if fixed_units.contains(&uid) {
+                    return vec![hard_o.clone()];
+                }
                 unit_portfolio(
                     &arena,
                     &arena_view,
@@ -1558,6 +1640,7 @@ pub(crate) fn choose(
                     theater,
                     hard_o,
                     pinned_units.contains(&uid),
+                    preservation,
                 )
             })
             .collect();
@@ -1565,7 +1648,13 @@ pub(crate) fn choose(
         for _pass in 0..2 {
             let mut improved_pass = false;
             for (u_idx, opts) in portfolios.iter().enumerate() {
-                if opts.len() <= 1 || budget < SCREEN_SAMPLES + SEARCH_SAMPLES {
+                if budget < SCREEN_SAMPLES + SEARCH_SAMPLES {
+                    break;
+                }
+                if opts.len() <= 1 {
+                    if fixed_units.contains(&theater.units[u_idx]) {
+                        continue;
+                    }
                     break;
                 }
                 let current_screen = eval_candidate(
@@ -1580,6 +1669,7 @@ pub(crate) fn choose(
                     SCREEN_SAMPLES,
                     &mut budget,
                     value_feats.as_ref(),
+                    preservation,
                 );
                 let mut best_u_opt: Option<(i64, Order)> = None;
                 let mut trial = best_orders.clone();
@@ -1603,6 +1693,7 @@ pub(crate) fn choose(
                         SCREEN_SAMPLES,
                         &mut budget,
                         value_feats.as_ref(),
+                        preservation,
                     );
                     if sc > current_screen && best_u_opt.as_ref().is_none_or(|(b, _)| sc > *b) {
                         best_u_opt = Some((sc, opt.clone()));
@@ -1624,6 +1715,7 @@ pub(crate) fn choose(
                         SEARCH_SAMPLES,
                         &mut budget,
                         value_feats.as_ref(),
+                        preservation,
                     );
                     if confirmed > best_score {
                         best_score = confirmed;
@@ -1663,6 +1755,7 @@ pub(crate) fn choose(
                     foe_t1,
                     seed,
                     value_feats.as_ref(),
+                    preservation,
                 );
                 let s_best = rollout_one(
                     &arena.state,
@@ -1673,6 +1766,7 @@ pub(crate) fn choose(
                     foe_t1,
                     seed,
                     value_feats.as_ref(),
+                    preservation,
                 );
                 let d = s_best - s_hard;
                 diffs[i] = d;
@@ -1703,7 +1797,7 @@ pub(crate) fn choose(
                 .iter()
                 .zip(best_orders.iter().zip(&hard_unit_orders))
             {
-                if new_arena_order == orig_arena_order {
+                if fixed_units.contains(uid) || new_arena_order == orig_arena_order {
                     continue;
                 }
                 let real_order = arena.order_out(new_arena_order);
@@ -1999,6 +2093,201 @@ mod tests {
         assert_eq!(
             brain_a.log, brain_b.log,
             "hidden true-state unit position must not alter search log"
+        );
+    }
+
+    #[test]
+    fn preservation_weights_penalize_own_unit_and_veteran_losses_asymmetrically() {
+        let d = crate::DecisionParams {
+            unit_preservation: 135,
+            veteran_value_percent: 35,
+            ..crate::DecisionParams::default()
+        };
+        let w = PreservationWeights::from_decisions(&d);
+        assert_eq!(w.effective_cost(100, 0), 100);
+        assert_eq!(w.effective_cost(100, 1), 135);
+        assert_eq!(w.effective_cost(100, 2), 170);
+
+        let sym = PreservationWeights {
+            own_loss_pct: 100,
+            veteran_value_pct: 0,
+        };
+        assert_eq!(sym.effective_cost(100, 2), 100);
+    }
+
+    #[test]
+    fn roman_fixed_upgrade_and_found_city_orders_survive_joint_tactics_in_combat_theater() {
+        let mut v = crate::fixture::ViewBuilder::new(20, 14)
+            .faction(legatum_core::Faction::Rome)
+            .city(1, crate::fixture::ME, crate::fixture::off(4, 6), 4)
+            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 4)
+            .unit(
+                1,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 6),
+            )
+            .unit(
+                2,
+                crate::fixture::ME,
+                UnitKind::Spearman,
+                crate::fixture::off(7, 6),
+            )
+            .unit(
+                3,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 7),
+            )
+            .unit(
+                4,
+                crate::fixture::ENEMY,
+                UnitKind::Spearman,
+                crate::fixture::off(8, 6),
+            )
+            .build();
+        v.units[1].level = 1;
+        v.units[3].hp = 35;
+
+        let upgrade_order = Order::UpgradeUnit { unit: UnitId(1) };
+        let found_order = Order::FoundCity { unit: UnitId(2) };
+        let scripted = vec![
+            upgrade_order.clone(),
+            found_order.clone(),
+            Order::SkipUnit { unit: UnitId(3) },
+        ];
+        let brain = ScriptedBrain::with_difficulty(
+            legatum_core::Faction::Rome,
+            7,
+            crate::fixture::ME,
+            AiDifficulty::Hard,
+        );
+        let cfg = SearchConfig::experimental_full();
+        let (out, _ev) = choose(&brain, &cfg, &v, scripted);
+        assert!(
+            out.contains(&upgrade_order),
+            "Roman ranged UpgradeUnit must survive joint_tactics even with a wounded target in range: {out:?}"
+        );
+        assert!(
+            out.contains(&found_order),
+            "Roman veteran FoundCity must survive joint_tactics in an active theater: {out:?}"
+        );
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, Order::RangedAttack { unit, .. } if *unit == UnitId(1))),
+            "fixed UpgradeUnit unit must not also receive a RangedAttack: {out:?}"
+        );
+    }
+
+    #[test]
+    fn roman_committed_founder_march_preserved_only_through_three_cities() {
+        let mut v = crate::fixture::ViewBuilder::new(22, 14)
+            .faction(legatum_core::Faction::Rome)
+            .city(1, crate::fixture::ME, crate::fixture::off(3, 6), 3)
+            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 3)
+            .unit(
+                1,
+                crate::fixture::ME,
+                UnitKind::Spearman,
+                crate::fixture::off(7, 6),
+            )
+            .unit(
+                2,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 7),
+            )
+            .unit(
+                3,
+                crate::fixture::ENEMY,
+                UnitKind::Spearman,
+                crate::fixture::off(8, 6),
+            )
+            .build();
+        v.units[0].level = 1;
+        v.units[2].hp = 35;
+
+        let site = crate::fixture::off(5, 6);
+        let march_order = Order::MoveUnit {
+            unit: UnitId(1),
+            to: site,
+        };
+        let scripted = vec![march_order.clone(), Order::SkipUnit { unit: UnitId(2) }];
+        let mut brain = ScriptedBrain::with_difficulty(
+            legatum_core::Faction::Rome,
+            7,
+            crate::fixture::ME,
+            AiDifficulty::Hard,
+        );
+        brain.campaigns.rome_found_sites.insert(UnitId(1), site);
+        brain.rome_founders_now.insert(UnitId(1));
+        let cfg = SearchConfig::experimental_full();
+
+        // At <= 3 cities, the committed founder's MoveUnit march to its remembered site must
+        // survive joint_tactics.
+        let (out_early, _) = choose(&brain, &cfg, &v, scripted.clone());
+        assert!(
+            out_early.contains(&march_order),
+            "Roman founder march at <= 3 cities must survive joint_tactics: {out_early:?}"
+        );
+
+        // At <= 3 cities, a MoveUnit to a *different* tile is NOT a founding march and remains
+        // reassignable even when `rome_founders_now` is set.
+        let other_move = Order::MoveUnit {
+            unit: UnitId(1),
+            to: crate::fixture::off(6, 6),
+        };
+        let scripted_other = vec![other_move.clone(), Order::SkipUnit { unit: UnitId(2) }];
+        let (out_other, _) = choose(&brain, &cfg, &v, scripted_other);
+        assert!(
+            !out_other.contains(&other_move),
+            "MoveUnit to a non-founding tile must remain reassignable even at <= 3 cities: {out_other:?}"
+        );
+
+        // At <= 3 cities, matching stale coordinates in `rome_found_sites` WITHOUT a current-turn
+        // `rome_founders_now` assignment (e.g. a wounded veteran skipped by founding whose old
+        // target hex is now an attack/move destination) must remain reassignable.
+        brain.rome_founders_now.clear();
+        let (out_stale, _) = choose(&brain, &cfg, &v, scripted.clone());
+        assert!(
+            !out_stale.contains(&march_order),
+            "Matching stale coordinates without current-turn rome_founders_now must remain reassignable: {out_stale:?}"
+        );
+        brain.rome_founders_now.insert(UnitId(1));
+
+        // At 4 cities, the founder is not fixed and joint_tactics may divert it into the kill.
+        let mut v4 = crate::fixture::ViewBuilder::new(22, 14)
+            .faction(legatum_core::Faction::Rome)
+            .city(1, crate::fixture::ME, crate::fixture::off(2, 2), 3)
+            .city(3, crate::fixture::ME, crate::fixture::off(2, 6), 3)
+            .city(4, crate::fixture::ME, crate::fixture::off(2, 10), 3)
+            .city(5, crate::fixture::ME, crate::fixture::off(16, 2), 3)
+            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 3)
+            .unit(
+                1,
+                crate::fixture::ME,
+                UnitKind::Spearman,
+                crate::fixture::off(7, 6),
+            )
+            .unit(
+                2,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 7),
+            )
+            .unit(
+                3,
+                crate::fixture::ENEMY,
+                UnitKind::Spearman,
+                crate::fixture::off(8, 6),
+            )
+            .build();
+        v4.units[0].level = 1;
+        v4.units[2].hp = 35;
+        let (out_late, _) = choose(&brain, &cfg, &v4, scripted);
+        assert!(
+            !out_late.contains(&march_order),
+            "At 4+ cities, joint_tactics should remain free to divert the veteran into a favorable kill: {out_late:?}"
         );
     }
 }

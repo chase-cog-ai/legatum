@@ -35,8 +35,8 @@ Alliances cost per turn only (designer decision 2026-10-31). Each empire on both
 - **Offensive wars are a call to arms.** Every direct ally Y of D that is alive, is not the target and is not already at War with it gets a `WarCall { id, team: Y, ally: D, target: A, created_turn, respond_by, alliance_version, war_version }` (`raise_call`, `Event::CallToArms`, visible to the two teams; the id comes from the proposal counter). **Timing:** the call is created at the boundary that begins D's war and first appears in the planning turn after the declaration (`created_turn`); it stays open `CALL_WINDOW_TURNS` = 2 planning turns (`respond_by = created_turn + 1`). The answer is an order, `Order::RespondToProposal { proposal: <call id>, accept }` (Join = accept, Decline), one diplomatic order per other team per turn like any (keyed to the calling ally). It resolves at the turn boundary like a declaration that does not start at once: **Join puts Y at War with A from the next turn** (`declarers = [Y]`, the ally's `war_id`, `Event::CallAnswered{joined: true}` and `WarJoined{team: Y, ally: D}`), and A's allies then defend against Y at once (`start_war_effects` without calls: joining raises no calls of its own). **Decline** keeps the Alliance and the Peace with A: no betrayal record, no Gold, no cooldown, nothing remembered (`CallAnswered{joined: false}`); an unanswered call lapses at the end of its window and counts as a decline (`CallLapsed`). A call also lapses when a team is eliminated, when the Alliance with the caller ended or changed (`alliance_version`), when the caller's war ended or changed (`war_version`) or when Y is already at War with A (`call_void_reason`). Checks (`check_call_answer`): only the called team, inside the window, call not void; Join is refused when A is also Y's ally ("leave that Alliance first, or decline"), a Peace guarantee with A holds, or a defender A would bring in holds guaranteed Peace with Y (`call_join_blocked`, `join_blocked`), and a closed country (Sakoku) cannot Join (`closed_refusal`); Decline is always legal. Thus accepting a call respects every truce the resulting wars would break. `DiplomaticAction.calls` on a declaration lists the allies who would be asked (team = Y, enemy = A).
 - **Signing during a war** (`DiplomacyState::alliance_wars`, `alliance_effects`). For each war a partner fights: where the partner is the **defender** (`defender_in`: its enemy declared it, the partner did not) the new ally is at War with that enemy at once, same `war_id` (`new_wars`); where the partner declared or joined the war, the new ally gets a call (`calls`), both ways. Refusals as before: the two are already one side, the Alliance would make an empire fight its own ally (`alliance_conflict`), or a defender join would break a guaranteed Peace (`join_blocked`).
 - **Peace is between two teams only** (`DiplomacyState::peace_parties`, `required_teams`). The proposer and recipient must agree (`awaiting`, `PeaceProposal.consents`); `make_peace` ends only their pairwise War and gives that pair a 10-turn guarantee. Both teams keep their Alliances, and every war either team or its allies has with anyone else continues. A separate Peace is no betrayal. A permanent teammate shares the same TeamId and is bound with its team. A later call to arms against the former enemy cannot be joined during this pair's truce; another pair's truce is independent.
-- **Peace UI:** each incoming Peace offer opens a full-screen peace-talks plate once per seat, after the turn's held moments. The Inbox keeps the offer and can reopen the plate. Accept and refuse queue the existing reply with Undo; Decide later leaves it pending. Make a deal at War opens the deal table on Peace, with Gold and Gold a turn either way, subject to the treasury forecasts and the 999 cap. The core refuses a new proposal while any offer between the pair is open, so there is no counter-offer action.
-- **UI:** a call is a decision in Diplomacy's Inbox tab: `CallCard` in `app/src/ui/DiplomacyPanel.tsx` (headline "X, your ally, is at War with Y and calls you to arms", Join the war on Y as the one primary action, Decline beside it, "Declining keeps your Alliance and your Peace", a For-you list with the War it starts, the defenders it brings against you and the note that declining is no betrayal). A call is a pending decision (`turnFlow.pendingDecisions`, "Answer call to arms" in the seat bar) answered with A and D; answering is queued and confirmed with Undo like an offer. The report says "came to the defence of", "joined X's war", "called to arms", "declined" and why a call ended (`format.ts`, `CallToArms`/`CallAnswered`/`CallLapsed`), and an attacked ally raises the "Your ally is attacked" alarm. Covered by WASM behavior checks in `app/src/test/diplomacy.wasm.test.ts`.
+- **Peace UI:** each incoming Peace offer opens a full-screen peace-talks plate once per seat, after the turn's held moments. The Empires tab's Needs your decision section keeps the offer and can reopen the plate. Accept and refuse queue the existing reply with Undo; Decide later leaves it pending. Make a deal at War opens the deal table on Peace, with Gold and Gold a turn either way, subject to the treasury forecasts and the 999 cap. The core refuses a new proposal while any offer between the pair is open, so there is no counter-offer action.
+- **UI:** a call is a decision in the Needs your decision section of Diplomacy's Empires tab: `CallCard` in `app/src/ui/DiplomacyPanel.tsx` (headline "X, your ally, is at War with Y and calls you to arms", Join the war on Y as the one primary action, Decline beside it, "Declining keeps your Alliance and your Peace", a For-you list with the War it starts, the defenders it brings against you and the note that declining is no betrayal). A call is a pending decision (`turnFlow.pendingDecisions`, "Answer call to arms" in the seat bar) answered with A and D; answering is queued and confirmed with Undo like an offer. The report says "came to the defence of", "joined X's war", "called to arms", "declined" and why a call ended (`format.ts`, `CallToArms`/`CallAnswered`/`CallLapsed`), and an attacked ally raises the "Your ally is attacked" alarm. Covered by WASM behavior checks in `app/src/test/diplomacy.wasm.test.ts`.
 - **AI:** answers each call by value, `Planner::call_value` = `join_war_value(target)` (the war's price: the leader or a team counting down +, the odds, our other wars, danger at home, a hopeless or unreachable war, the army at our gates) + `CALL_SHARED_ENEMY_BONUS` (10) per team of the target's side it already fights (up to 3); Join at 0 or more, Decline otherwise, and never when another answer to the same ally uses the turn's one order. Alliance scoring counts the wars a new ally brings in at once (`new_wars`) and notes the calls (we may decline); it no longer prices wars we would be asked to join. The human-seat proxies join a call when the target is at 80% victory progress or a campaign against it is affordable and reachable (`proxy_v4.rs`).
 - **Kept as they were:** leaving (protected window, Gold, betrayal records), war on an ally as a betrayal, the permanent human team (same `TeamId`, never at War, shares everything), first contact, Sakoku (a closed country cannot sign an Alliance, so it never has allies to defend).
 - **Tests:** `crates/core/tests/diplomacy.rs` (defenders join at once, the call and its answers, lapse, void calls, signing in wartime, guarantees, Peace without the decliner, chains), `crates/ai/tests/proxy_alliances.rs`, WASM behavior checks in `app/src/test/diplomacy.wasm.test.ts`, the card in `app/src/ui/AlliesFight.test.tsx`.
@@ -55,7 +55,7 @@ the two**, and a declined offer never survives the turn. Core takes **one diplom
 decline plus a war toward the same empire is invalid: the war alone settles the offer. The client mirrors this: `queueDiplomacy`
 replaces the order toward that team, except that declining an offer from a team the plan already declares War on, leaves or pays
 tribute to is a no-op (`endsOffers`), and `turnFlow.pendingDecisions` counts an offer as settled by a reply or by such an order
-toward its sender (`offerSettledBy`), so it is no longer "Respond to offer" and its Inbox card reads "Ended by your War on X".
+toward its sender (`offerSettledBy`), so it is no longer "Respond to offer" and its Needs your decision card reads "Ended by your War on X".
 
 **A closed country (Japan's Sakoku vow, §8):** a closed empire cannot declare war, and no Alliance can be proposed or signed by a team with a closed member or with such a team (`diplomacy::closed_refusal` in `check_order`; the reason reads "X has closed the country (Sakoku): ..."), Peace is unaffected, and `passage_allowed` lets nobody but the closed empire's own team into its land at Peace (no Alliance passage or open road).
 
@@ -130,12 +130,12 @@ held, accepted this turn or offered (`TREATY_HELD_PENALTY`, `TreatyBudget`) − 
 Offers to us are answered best first against the budget earlier acceptances leave. Refused when the partner is at
 ≥60% victory progress, has an active betrayal against us, or a non-zero-upkeep alliance cannot be covered for
 20 turns of any deficit the upkeep leaves (`TreatyCost::affordable`; zero-upkeep alliances, including those waived by `PlayerView::alliance_upkeep_waived_by` when either side fights a team close to winning or holding victory, are treated as affordable regardless of treasury in `diplomacy.rs::treaty_cost`). **Against a shared
-leader or active rival hold (Hard, gene `coalition_alliance`, 2026-10-07, playtest 8.4; active-hold extension gated behind opt-in gene `vp_hold_contain_coalition`, default 0 pending paired validation, 2026-11-30, #607)**: when both teams are at war
+leader or active rival hold (Hard, gene `coalition_alliance`, 2026-10-07, playtest 8.4; the opt-in active-hold extension `vp_hold_contain_coalition` of 2026-11-30, #607, was removed with its code, retired at 0 in `params.rs`)**: when both teams are at war
 with a team counting down, with our diplomatic target, or with the strict public VP leader at 50%
 or more (`diplomacy.rs::shared_leader_war`), the 20-turn deficit check for non-zero-upkeep alliances is relaxed to solvency and a non-negative treasury (zero-upkeep/waived alliances remain affordable regardless of treasury; bankrupt or negative treasuries still refuse non-zero-upkeep alliances), the score gains
 `leader_war_value` ((leader progress − 40)/2, 0..30), and a partner past 60% is still accepted while
-the leader is 10 points further ahead and the partner under 70%. When opt-in `vp_hold_contain_coalition` is enabled (`1`) and the partner is not itself holding victory and is already at war with another alive rival actively holding victory (`diplomacy.rs::partner_fights_rival_hold`, even before our own declaration), zero-upkeep alliances waived by `alliance_upkeep_waived_by` stay affordable regardless of treasury while any non-zero-upkeep alliance uses the same solvency-and-non-negative-treasury check, the ≥60% offer refusal and ≥70% free-exit trigger are waived so the coalition partner is accepted and retained, `alliance_opportunity` (foreclosed wars) is zeroed, and `leader_war_value(100)` (+30) is added if `shared_leader_war` is not already active. The AI leaves an Alliance
-only when leaving is free: partner ≥70% progress (unless `partner_fights_rival_hold` with `vp_hold_contain_coalition = 1`), a growing aggressor, a lapsed coalition reason,
+the leader is 10 points further ahead and the partner under 70%. The AI leaves an Alliance
+only when leaving is free: partner ≥70% progress, a growing aggressor, a lapsed coalition reason,
 or a forecast bankruptcy. War on an ally is reserved for a coalition leader at ≥90%. An AI waits
 `ALLIANCE_ACQUAINTANCE_TURNS` (15) before offering; human recipients need no signing treasury (`crates/ai/src/diplomacy.rs::alliance_acquainted,treaty_cost`). **Calls to arms (2026-10-23):** an AI answers each call by
 `Planner::call_value` (§5, "Defenders join at once"): `join_war_value(target)` plus 10 per team of the target's side it already fights. `join_war_value` also charges the front the war
@@ -241,38 +241,15 @@ says whether it is on.
 - **AI** (`crates/ai/src/deals.rs`, wired into `diplomacy.rs::plan_diplomacy`; every scripted difficulty unless noted,
   only when `DiplomacyView::deals` is on for Gold/Open Borders). "Losing" a war (`deals.rs::losing_war`): an enemy army
   presses one of our cities (`endangered_by`), a city is collapsing, our side's public army is at most 70%
-  (`LOSING_PERCENT`) of theirs, or (when opt-in gene `multifront_war_cap > 0` and fighting 2+ living enemies) our own
-  public army is at most 70% of all active enemies combined (`total_war_enemies_strength`). "Winning"
+  (`LOSING_PERCENT`) of theirs. "Winning"
   (`deals.rs::winning_war`): our side's public army is at least 150% (`WINNING_PERCENT`) of theirs, none of our cities
-  is in danger, and (when `multifront_war_cap > 0` on 2+ living fronts) our own public army is also at least 150% of all
-  active enemies combined.
+  is in danger.
   - A losing AI's Peace offer pays 20% of its free Gold, at most 200 (nothing if that is under 20). It pays for a Peace
     it is asked to pay for only while losing, and only up to a third of its free Gold, at most 300.
   - A winning AI asks 25% of the smallest public treasury among the enemy team's empires, at most 250 (no price under
     20): its own Peace offers carry that ask, and it refuses a Peace that pays under half of it (it must still want
-    Peace: with no plan, an army at 130% of the enemy's or more wants Peace only to leave a coalition's war, or when
-    `multifront_war_cap > 0` to close a secondary front under `overextended_multifront`).
-  - **Multi-front war cap & secondary-front Peace (opt-in candidate `multifront_war_cap`, default `0`, range `0..=1`,
-    pending paired `hill_suite` acceptance; `diplomacy.rs::prospective_war_teams`, `multifront_war_blocked`,
-    `secondary_front_peace_bonus`, `overextended_multifront`; `plan.rs`, `operation.rs`):** when `0` (default),
-    shipped diplomacy behavior is unchanged. When enabled (`1`):
-    - **Prospective war cap:** counts deduplicated living enemies resulting from a declaration — existing active wars,
-      the target, and automatic defender joins from `DiplomaticAction::new_wars`. Blocks any offensive declaration that
-      would create 3+ living fronts (or when already in 2+ wars) unless the target holds a victory countdown
-      (`rival_hold_of`). When already in 1 active war and the target neither holds a countdown nor is the formal public
-      `coalition_target`, also blocks a 2nd offensive front if endangered, collapsing, or our public army is under 90%
-      of current enemies' combined strength. Enforced across all offensive declaration paths (`plan_diplomacy`,
-      Roman/Spartan opening and second-war declarations, capital-coalition declarations, plans, and operations).
-    - **Secondary-front Peace (`overextended_multifront`):** `secondary_front_peace_bonus(other)` is positive whenever
-      we fight 2+ living enemies, `other` does not hold a victory countdown, and either `other` is not our
-      `diplomatic_target` or another active enemy is stronger than `other`, holds a countdown, or is our
-      `diplomatic_target`. Bonus: `+20` per other living enemy, `+15` if outnumbered by combined active enemies,
-      endangered, or collapsing, and `+15` if another active enemy is stronger or urgent. Because `overextended_multifront`
-      means any positive bonus, it applies **even to a dominant army fighting two weak opponents** (not only when
-      losing) so the AI consolidates onto one primary front. When true, it adds the bonus to `peace_terms`, zeros the
-      `"truce forgoes pressing"` penalty, quarters `"rival would redeclare"` (`/ 40` instead of `/ 10`), and bypasses
-      `peace_would_be_broken` (`peace_redeclare`), the `rival_redeclare_percent` veto, the `diplomatic_target` veto,
-      and the no-plan age/130%-strength refusal.
+    Peace: with no plan, an army at 130% of the enemy's or more wants Peace only to leave a coalition's war).
+  - There is no cap on simultaneous wars and no consolidation of secondary fronts: the opt-in `multifront_war_cap` (2026-11-30, #608) was removed with its code and is retired at 0 in `params.rs`.
     - **Remaining vetoes:** secondary-front consolidation still respects countdown holders (`rival_hold_of`, bonus 0),
       a primary `diplomatic_target` with no stronger/urgent other enemy (bonus 0), Sparta follow-up/chain cities,
       `leader_peace_continuation_value` (when not endangered by `other`), an active routed plan targeting `other`, an
@@ -288,9 +265,17 @@ says whether it is on.
     cities. A harmless partner that pays for them is accepted anyway. Ended (`BreakTreaty`) when the partner becomes a
     threat with a margin: the strict leader at half its target or our diplomatic target, an army 25% stronger nearby,
     or three military units within 3 hexes of our cities.
-  - Coalition Gold (Hard only): every fifth turn, a solvent AI (positive income, not bankrupt) gives 10% of its Gold
+  - Coalition Gold (Hard only): every fifth turn, a solvent AI (positive income, not bankrupt, and not a moneyless Inca empire) gives 10% of its Gold
     above its reserve, 10 to 50, to the weakest met partner at War with the leader it fights itself
-    (`shared_leader_war`), or an ally at War with its diplomatic target (`Order::GiveGold`).
+    (`shared_leader_war`), or an ally at War with its diplomatic target (`Order::GiveGold`), filtering to a specific living
+    recipient player who uses Gold (core's `gifts.rs` checks the specific giver and recipient player, unlike team treaties
+    which check the proposing player and every living member of the recipient team).
+  - **Moneyless Inca deal legality (`no_gold_rules`, #1406 / PR #1408, 2026-12-10):** for outgoing team treaties,
+    `offer_terms` returns `(0, 0)` and `plan_trade_offers` skips Gold/GPT strategic-resource buy and sell offers whenever
+    the AI proposer itself (`no_gold`) or any living member of the target team (`team_has_no_gold`) uses no Gold, matching
+    core's `diplomacy.rs` `INCA_NO_GOLD_REASON` rule; 0-Gold wartime ally resource aid remains legal. For coalition gifts
+    (`plan_coalition_gift`), `Order::GiveGold` targets a specific player, so a moneyless proposer skips gifting and Gold-using
+    proposers filter out living moneyless players when picking a recipient.
   - **Strategic resource leases & standalone Trade AI** (`crates/ai/src/deals.rs`, #1037 / PR #1040, gated behind
     `DiplomacyView::deals`, so `deals: false` simulations and pins are unchanged): values 30-turn resource leases from
     `supply_value::own_gain` / `own_loss` with a strict `bid < ask` spread (marginal bid `12` Gold/PPT capped at
@@ -324,7 +309,16 @@ says whether it is on.
     runs the shared live response preparation (`diplomacy.rs::prepare_and_answer_incoming`, `response_base_score`) on a
     read-only brain copy (including `ScriptedBrain`'s opponent assessment / campaign memory selection and `OpeningBrain`'s
     rushing Alliance strip), and checks Easy's seeded response lapse (`difficulty::order_lapses`), returning `NoAnswer`
-    distinctly from `Refused`. It is a current-turn forecast, since wars, treasuries or other offers can change before the
+    distinctly from `Refused`. For moneyless Inca pairs (`no_gold_rules`, #1406 / PR #1408),
+    `crates/wasm/src/lib.rs::suggest_deal_with_resources` checks the exact proposer player (`from_id`) and every living
+    member of the recipient team (`to_team`), while the internal team-only `suggest_deal_gold_with_resources` checks any
+    living member of the AI's own recipient team (`v.team`) and whether all living members of `from_team` use no Gold. The
+    quote API receives no proposed lump Gold amount (it takes `kind`, `gold_per_turn`, and optional `resources` and solves
+    for lump Gold): for a moneyless pair, requests with non-zero `gold_per_turn` or a resource-free `Trade` are refused,
+    whereas legal moneyless requests (such as Peace, Alliance, Open Borders, or a resource-carrying `Trade` with
+    `gold_per_turn == 0`) return an accepted quote with zero lump Gold when acceptable at zero Gold (and refuse if the AI
+    would require non-zero lump Gold). A non-Inca proposer with an Inca teammate retains legal Gold quotes when the
+    recipient team has no living Inca. It is a current-turn forecast, since wars, treasuries or other offers can change before the
     AI answers next turn. Taught in the `deals` advisor card ("Click X in the right sidebar, then Make a deal.") and the
     `quickTrade` card ("Compare prices in Quick deals") when `canSuggestDeal` (`quickTrade.ts::canQuoteDeal(client)`) is
     true and an eligible AI rival has a legal treaty offer.

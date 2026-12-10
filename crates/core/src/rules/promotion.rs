@@ -1,8 +1,8 @@
 //! Experience and promotions: Civ 6's experience model without promotion choices.
 //!
 //! A military unit that fights and survives earns XP. Aircraft do too: a plane acting this turn
-//! stands in as a temporary map unit (`rules::air`) carrying its `Aircraft::xp`, so everything
-//! below applies to it unchanged. Promotion is automatic and instant when
+//! stands in as a temporary map unit (`rules::air`) carrying its `Aircraft::xp`. The Ballistics XP
+//! bonus only applies to ground units. Promotion is automatic and instant when
 //! its cumulative XP reaches a threshold, and each level adds
 //! [`data::PROMOTION_STRENGTH_PERCENT`]% of the unit's base strength (melee and ranged) as its
 //! own breakdown line. There are no skills to choose.
@@ -38,7 +38,7 @@ const IRON_GUARD_XP: i32 = 318;
 
 /// Ground combat units unlock one binary A/B specialization at each of the first 3 levels.
 pub const MAX_VETERAN_TIERS: u8 = 3;
-/// Instant health restored when choosing an A/B veteran specialization (capped at `UNIT_HP`).
+/// Instant health restored automatically per level gained in `grant_xp` (capped at `UNIT_HP`).
 pub const PROMOTION_HEAL_HP: i32 = 20;
 
 /// All 18 veteran specializations, in class/tier order (exported to the UI via `rules.generated.json`).
@@ -188,6 +188,138 @@ pub fn check_promote(
         ));
     }
     Ok(())
+}
+
+/// Maximum number of Unicode scalar values allowed in a veteran unit's name.
+pub const MAX_UNIT_NAME_CHARS: usize = 32;
+
+fn is_hidden_format_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{AD}'
+                | '\u{61C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Validate and normalize a player-supplied veteran unit name.
+///
+/// Rejects control and invisible formatting/bidi characters, empty/whitespace-only strings,
+/// and names exceeding [`MAX_UNIT_NAME_CHARS`] Unicode scalar values; trims outer whitespace
+/// and collapses internal runs.
+pub fn sanitize_unit_name(raw: &str) -> Result<String, String> {
+    if raw.chars().any(is_hidden_format_char) {
+        return Err("Unit name cannot contain control or invisible formatting characters".into());
+    }
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Err("Unit name cannot be empty".into());
+    }
+    if cleaned.chars().count() > MAX_UNIT_NAME_CHARS {
+        return Err(format!(
+            "Unit name must be at most {MAX_UNIT_NAME_CHARS} characters"
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Deterministic, faction-flavored military title assigned when a ground combat unit chooses its
+/// 3rd veteran specialization. Consumes zero RNG and uses the unit's id so every veteran in a
+/// game gets a distinct ordinal.
+pub fn default_veteran_name(faction: Faction, kind: UnitKind, id: UnitId) -> String {
+    use Faction::*;
+    use UnitClass::*;
+    let titles: [&str; 3] = match (faction, data::unit_class(kind)) {
+        (Rome, Some(Melee)) => ["Legio", "Praetorian Guard", "Cohort"],
+        (Rome, Some(Ranged)) => ["Sagittarii", "Ballista Battery", "Velites"],
+        (Rome, Some(Mounted)) => ["Equites", "Ala Cavalry", "Cataphractarii"],
+        (Sparta, Some(Melee)) => ["Mora", "Hippeis Guard", "Iron Phalanx"],
+        (Sparta, Some(Ranged)) => ["Skiritai", "Helot Skirmishers", "Peltast Band"],
+        (Sparta, Some(Mounted)) => ["Laconian Horse", "Hipparchy", "Outriders"],
+        (Athens, Some(Melee)) => ["Hoplite Taxis", "Athenian Phalanx", "Piraeus Guard"],
+        (Athens, Some(Ranged)) => ["Toxotai", "Acropolis Archers", "Siege Battery"],
+        (Athens, Some(Mounted)) => ["Hippeis", "Attic Cavalry", "Prodromoi"],
+        (Byzantium, Some(Melee)) => ["Varangian Guard", "Tagma", "Thematic Guard"],
+        (Byzantium, Some(Ranged)) => ["Toxotai", "Greek Fire Corps", "Siphon Battery"],
+        (Byzantium, Some(Mounted)) => ["Kataphraktoi", "Scholae", "Excubitors"],
+        (Egypt, Some(Melee)) => ["Medjay", "Pharaoh's Guard", "Khopesh Division"],
+        (Egypt, Some(Ranged)) => ["Nubian Archers", "Nile Bowmen", "Sun Battery"],
+        (Egypt, Some(Mounted)) => ["Chariot Corps", "Desert Lancers", "Horus Riders"],
+        (Aztecs, Some(Melee)) => ["Jaguar Warriors", "Eagle Warriors", "Cuachicqueh"],
+        (Aztecs, Some(Ranged)) => ["Atlatl Corps", "Obsidian Slingers", "Teocalli Battery"],
+        (Aztecs, Some(Mounted)) => ["Tlacochcalcatl", "Coyote Runners", "Sun Riders"],
+        (Celts, Some(Melee)) => ["Fianna", "Gallowglass", "Highland Clan"],
+        (Celts, Some(Ranged)) => ["Slingers", "Forest Bowmen", "Crag Battery"],
+        (Celts, Some(Mounted)) => ["Essedarii", "Border Reivers", "Celtic Horse"],
+        (Germany, Some(Melee)) => ["Landsknechts", "Grenadiers", "Iron Division"],
+        (Germany, Some(Ranged)) => ["Jaegers", "Krupp Battery", "Fusiliers"],
+        (Germany, Some(Mounted)) => ["Panzer Division", "Uhlan Lancers", "Cuirassiers"],
+        (Mongols, Some(Melee)) => ["Kheshig", "Tumen Guard", "Noyan Foot"],
+        (Mongols, Some(Ranged)) => ["Steppe Bowmen", "Mangonel Corps", "Ordu Archers"],
+        (Mongols, Some(Mounted)) => ["Horde", "Keshig Riders", "Golden Tumen"],
+        (India, Some(Melee)) => ["Rajput Guard", "Kshatriya Corps", "Deccan Foot"],
+        (India, Some(Ranged)) => ["Dhanurdhara", "Bamboo Bowmen", "Mysore Battery"],
+        (India, Some(Mounted)) => ["Mahout Corps", "Maratha Horse", "Sawar Lancers"],
+        (Switzerland, Some(Melee)) => ["Swiss Guard", "Alpine Pike", "Halberdiers"],
+        (Switzerland, Some(Ranged)) => ["Crossbow Guild", "Marksmen", "Redoubt Battery"],
+        (Switzerland, Some(Mounted)) => ["Dragoon Corps", "Alpine Lancers", "Swiss Horse"],
+        (Russia, Some(Melee)) => ["Streltsy", "Preobrazhensky", "Guards Division"],
+        (Russia, Some(Ranged)) => ["Siberian Rifles", "Katyusha Battery", "Jaeger Corps"],
+        (Russia, Some(Mounted)) => ["Don Cossacks", "Hussar Regiment", "Guard Lancers"],
+        (_, _) => ["Veteran Corps", "Guard Regiment", "Vanguard"],
+    };
+    let ord = ordinal(id.0.saturating_add(1));
+    let title = titles[(id.0 as usize) % titles.len()];
+    format!("{ord} {title}")
+}
+
+/// Validate `Order::RenameUnit { unit, name }` and return the sanitized name.
+pub fn check_rename(
+    state: &GameState,
+    player: PlayerId,
+    id: UnitId,
+    raw_name: &str,
+) -> Result<String, String> {
+    let u = state
+        .units
+        .get(&id)
+        .ok_or_else(|| format!("Unknown unit {}", id.0))?;
+    if u.owner != player {
+        return Err("Not your unit".into());
+    }
+    let Some(class) = data::unit_class(u.kind) else {
+        return Err(format!(
+            "{} cannot receive a veteran name",
+            data::unit_name(u.kind)
+        ));
+    };
+    if class == UnitClass::Air {
+        return Err("Aircraft do not take ground veteran names".into());
+    }
+    let off = state.setup.rule_experiments.faction_rules_off;
+    let faction = state.player(player).faction;
+    if level_for_rules(off, faction, u.xp) < MAX_VETERAN_TIERS {
+        return Err(format!(
+            "Unit must reach promotion level {MAX_VETERAN_TIERS} to be named"
+        ));
+    }
+    sanitize_unit_name(raw_name)
 }
 
 /// Extra movement points granted by chosen veteran specializations.
@@ -351,6 +483,19 @@ pub fn strength_label(level: u8) -> String {
 
 /// XP from one unit-vs-unit fight for the side with base strength `own`.
 pub fn unit_fight_xp(own: i32, enemy: i32, enemy_died: bool, ranged: bool, initiator: bool) -> u32 {
+    unit_fight_xp_with(own, enemy, enemy_died, ranged, initiator, 0)
+}
+
+/// `unit_fight_xp` plus `extra` XP: Ballistics gives a land unit `data::BALLISTICS_XP_BONUS` for
+/// each shot it fires at a unit.
+pub fn unit_fight_xp_with(
+    own: i32,
+    enemy: i32,
+    enemy_died: bool,
+    ranged: bool,
+    initiator: bool,
+    extra: i32,
+) -> u32 {
     if own <= 0 || enemy <= 0 {
         return 0;
     }
@@ -365,6 +510,7 @@ pub fn unit_fight_xp(own: i32, enemy: i32, enemy_died: bool, ranged: bool, initi
     if initiator {
         tenths += 10 * i64::from(data::XP_INITIATOR_BONUS);
     }
+    tenths += 10 * i64::from(extra);
     ((tenths + 5) / 10).min(i64::from(data::XP_UNIT_FIGHT_CAP)) as u32
 }
 
@@ -438,9 +584,30 @@ pub(crate) fn combat_xp(
                 let a_base = base(state, f.attacker, ranged);
                 let d_base = base(state, d, false);
                 let barbarian = |id: UnitId| state.units[&id].owner.is_barbarian();
+                // Ballistics: ground shooters use gunnery tables to learn faster.
+                let gunnery = ranged && {
+                    let attacker = &state.units[&f.attacker];
+                    !data::is_aircraft(attacker.kind)
+                        && !attacker.owner.is_barbarian()
+                        && state
+                            .player(attacker.owner)
+                            .techs
+                            .contains(&TechId::Cannonry)
+                };
                 raw.push((
                     f.attacker,
-                    unit_fight_xp(a_base, d_base, dies(d), ranged, true),
+                    unit_fight_xp_with(
+                        a_base,
+                        d_base,
+                        dies(d),
+                        ranged,
+                        true,
+                        if gunnery {
+                            data::BALLISTICS_XP_BONUS
+                        } else {
+                            0
+                        },
+                    ),
                     barbarian(d),
                 ));
                 raw.push((
@@ -488,7 +655,8 @@ pub(crate) fn combat_xp(
     awards
 }
 
-/// Add XP to surviving units and announce each promotion.
+/// Add XP to surviving units, heal `+PROMOTION_HEAL_HP` per level gained (capped at `UNIT_HP`),
+/// and announce each promotion.
 pub(crate) fn grant_xp(state: &mut GameState, awards: &[(UnitId, u32)], events: &mut Vec<Event>) {
     let mut totals: BTreeMap<UnitId, u32> = BTreeMap::new();
     for (id, xp) in awards {
@@ -504,13 +672,18 @@ pub(crate) fn grant_xp(state: &mut GameState, awards: &[(UnitId, u32)], events: 
         u.xp = u.xp.saturating_add(xp);
         let after = level_for_rules(off, faction, u.xp);
         if after > before {
+            let levels_gained = after - before;
+            let before_hp = u.hp;
+            u.hp = (u.hp + PROMOTION_HEAL_HP * i32::from(levels_gained)).min(data::UNIT_HP);
+            let healed = u.hp - before_hp;
             let fight = &mut state.players[u.owner.0 as usize].fight;
-            fight.promotions = fight.promotions.saturating_add(u16::from(after - before));
+            fight.promotions = fight.promotions.saturating_add(u16::from(levels_gained));
             events.push(Event::UnitPromoted {
                 unit: u.id,
                 owner: u.owner,
                 unit_kind: u.kind,
                 level: after,
+                healed,
                 at: u.pos,
             });
         }
@@ -646,6 +819,36 @@ mod tests {
     }
 
     #[test]
+    fn ballistics_boosts_ground_shot_experience_but_not_air_strike_experience() {
+        for (kind, bonus) in [
+            (UnitKind::Archer, data::BALLISTICS_XP_BONUS as u32),
+            (UnitKind::Bomber, 0),
+        ] {
+            let mut s = game(&[0, 1]);
+            // Air strikes use a temporary map unit of the aircraft's kind for the ranged fight.
+            let attacker = unit(&mut s, 0, kind, hex(3, 3));
+            let defender = unit(&mut s, 1, UnitKind::Spearman, hex(5, 3));
+            let fight = super::super::battle::plan_fight(
+                &s,
+                1,
+                attacker,
+                Target::Unit(defender),
+                FightKind::Ranged,
+            );
+            let xp = |state: &GameState| {
+                combat_xp(state, std::slice::from_ref(&fight), &[])
+                    .into_iter()
+                    .find(|&(id, _)| id == attacker)
+                    .expect("ranged attacker earns experience")
+                    .1
+            };
+            let before = xp(&s);
+            s.player_mut(PlayerId(0)).techs.insert(TechId::Cannonry);
+            assert_eq!(xp(&s), before + bonus, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn attacking_a_city_gives_xp_and_the_defeating_blow_more() {
         let mut s = game(&[0, 1]);
         let r = unit(&mut s, 0, UnitKind::Archer, hex(3, 3));
@@ -776,7 +979,81 @@ mod tests {
     }
 
     #[test]
-    fn promote_unit_validates_heals_and_persists_across_upgrade() {
+    fn grant_xp_heals_on_level_up_capped_at_full_hp() {
+        let mut s = game(&[0, 1]);
+        let a = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
+        s.units.get_mut(&a).unwrap().hp = 89;
+        let mut events = Vec::new();
+        grant_xp(&mut s, &[(a, threshold(1).unwrap())], &mut events);
+        // 89 + 20 -> capped at 100 before the next turn starts.
+        assert_eq!(s.units[&a].hp, 100);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::UnitPromoted {
+                unit,
+                level: 1,
+                healed: 11,
+                ..
+            } if *unit == a
+        )));
+
+        // Gaining XP without crossing a level threshold does not heal.
+        s.units.get_mut(&a).unwrap().hp = 60;
+        events.clear();
+        grant_xp(&mut s, &[(a, 5)], &mut events);
+        assert_eq!(s.units[&a].hp, 60);
+        assert!(events.is_empty());
+
+        // Crossing level 2 heals +20 (60 -> 80).
+        let to_l2 = threshold(2).unwrap() - s.units[&a].xp;
+        grant_xp(&mut s, &[(a, to_l2)], &mut events);
+        assert_eq!(s.units[&a].hp, 80);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::UnitPromoted {
+                unit,
+                level: 2,
+                healed: 20,
+                ..
+            } if *unit == a
+        )));
+
+        // Uniform level-up scope: crossing level 4 (above veteran tier 3) also heals +20 HP.
+        s.units.get_mut(&a).unwrap().xp = threshold(3).unwrap();
+        s.units.get_mut(&a).unwrap().hp = 55;
+        events.clear();
+        let to_l4 = threshold(4).unwrap() - s.units[&a].xp;
+        grant_xp(&mut s, &[(a, to_l4)], &mut events);
+        assert_eq!(s.units[&a].hp, 75);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::UnitPromoted {
+                unit,
+                level: 4,
+                healed: 20,
+                ..
+            } if *unit == a
+        )));
+
+        // Aircraft ghosts share `grant_xp` and heal +20 HP on level-up as well.
+        let plane = unit(&mut s, 0, UnitKind::Fighter, hex(4, 3));
+        s.units.get_mut(&plane).unwrap().hp = 65;
+        events.clear();
+        grant_xp(&mut s, &[(plane, threshold(1).unwrap())], &mut events);
+        assert_eq!(s.units[&plane].hp, 85);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::UnitPromoted {
+                unit,
+                level: 1,
+                healed: 20,
+                ..
+            } if *unit == plane
+        )));
+    }
+
+    #[test]
+    fn promote_unit_validates_and_persists_across_upgrade() {
         let mut s = game(&[0, 1]);
         let a = unit(&mut s, 0, UnitKind::Phalangite, hex(3, 3));
         // Before reaching level 1, no promotion is ready.
@@ -804,13 +1081,13 @@ mod tests {
             Event::UnitSpecialized {
                 unit,
                 perk: VeteranPerk::Shock,
-                healed: 20,
                 ..
             } if *unit == a
         )));
         assert_eq!(next.units[&a].promotions, vec![VeteranPerk::Shock]);
-        // +20 HP from promotion (70 -> 90), plus +10 resting field heal since promotion is a free action (90 -> 100).
-        assert_eq!(next.units[&a].hp, 100);
+        // Picking a specialization does not heal (healing already happened on level-up);
+        // only +10 resting field heal applies since promotion is a free action (70 -> 80).
+        assert_eq!(next.units[&a].hp, 80);
         // No second tier ready yet until level 2.
         assert!(check_promote(&next, PlayerId(0), a, VeteranPerk::Breacher).is_err());
 
@@ -917,11 +1194,10 @@ mod tests {
             Event::UnitSpecialized {
                 unit,
                 perk: VeteranPerk::Vanguard,
-                healed: 20,
                 ..
             } if *unit == a
         )));
-        assert_eq!(next.units[&a].hp, 95);
+        assert_eq!(next.units[&a].hp, 75);
         assert_eq!(
             next.units[&a].pos, dest,
             "Vanguard +1 move applies immediately"
@@ -956,7 +1232,9 @@ mod tests {
 
     #[test]
     fn promote_and_heal_validation_matches_resolution() {
-        // 90-HP veteran queuing PromoteUnit (+20 -> 100 HP) + Heal: refused at both validation and resolution.
+        // Because promotion healing already applied on level-up before the turn started,
+        // a still-wounded 90-HP veteran queuing PromoteUnit + Heal is valid at both validation
+        // and resolution (never fails with "already at full health").
         let mut s = game(&[0, 1]);
         let a = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
         s.units.get_mut(&a).unwrap().xp = threshold(1).unwrap();
@@ -971,14 +1249,10 @@ mod tests {
                 until_healed: true,
             },
         ];
-        let errs = crate::rules::validate_orders(&s, PlayerId(0), &os_vec);
-        assert_eq!(errs.len(), 1);
-        assert_eq!(errs[0].index, 1);
-        assert!(errs[0].message.contains("full health"), "{errs:?}");
-
-        // 75-HP veteran queuing PromoteUnit (+20 -> 95 HP) + Heal: valid at validation and resolves cleanly.
-        s.units.get_mut(&a).unwrap().hp = 75;
-        assert!(crate::rules::validate_orders(&s, PlayerId(0), &os_vec).is_empty());
+        assert!(
+            crate::rules::validate_orders(&s, PlayerId(0), &os_vec).is_empty(),
+            "PromoteUnit + Heal must validate for a wounded unit"
+        );
         let (next, events) = resolve_units(&s, &orders(0, os_vec));
         assert!(
             !events
@@ -1013,7 +1287,7 @@ mod tests {
             crate::forecast::AttackMode::Melee,
         )
         .expect("single forecast");
-        assert_eq!(single.attacker_hp, 90);
+        assert_eq!(single.attacker_hp, 70);
         assert!(
             single
                 .attacker_strength
@@ -1055,7 +1329,7 @@ mod tests {
             ),
         );
         assert_eq!(100 - next.units[&d].hp, single.expected_damage_to_defender);
-        assert_eq!(90 - next.units[&a].hp, single.expected_damage_to_attacker);
+        assert_eq!(70 - next.units[&a].hp, single.expected_damage_to_attacker);
     }
 
     #[test]
@@ -1127,5 +1401,302 @@ mod tests {
         );
         let actual_dmg = next.units.get(&d).map_or(100, |u| 100 - u.hp);
         assert_eq!(actual_dmg, total_forecast_dmg.min(100));
+    }
+
+    #[test]
+    fn default_veteran_names_are_deterministic_and_valid_for_all_factions() {
+        let kinds = [UnitKind::Spearman, UnitKind::Archer, UnitKind::Horseman];
+        for faction in Faction::ALL {
+            for kind in kinds {
+                let first = default_veteran_name(faction, kind, UnitId(0));
+                let second = default_veteran_name(faction, kind, UnitId(1));
+                let repeat = default_veteran_name(faction, kind, UnitId(0));
+                assert_eq!(first, repeat, "default name must be deterministic");
+                assert_ne!(
+                    first, second,
+                    "distinct unit ids must produce distinct names"
+                );
+                assert_eq!(
+                    sanitize_unit_name(&first).unwrap(),
+                    first,
+                    "generated name {first:?} must pass sanitization"
+                );
+                assert!(first.starts_with("1st "));
+                assert!(second.starts_with("2nd "));
+            }
+        }
+        assert!(
+            default_veteran_name(Faction::Rome, UnitKind::Spearman, UnitId(10))
+                .starts_with("11th ")
+        );
+        assert!(
+            default_veteran_name(Faction::Rome, UnitKind::Spearman, UnitId(11))
+                .starts_with("12th ")
+        );
+        assert!(
+            default_veteran_name(Faction::Rome, UnitKind::Spearman, UnitId(12))
+                .starts_with("13th ")
+        );
+        assert!(
+            default_veteran_name(Faction::Rome, UnitKind::Spearman, UnitId(20))
+                .starts_with("21st ")
+        );
+    }
+
+    #[test]
+    fn tier_3_promotion_assigns_default_name_and_survives_upgrade_and_serde() {
+        let mut s = game(&[0, 1]);
+        s.players[0].faction = Faction::Rome;
+        s.players[0].gold = 500;
+        s.players[0].techs.extend([
+            TechId::BronzeWorking,
+            TechId::Mathematics,
+            TechId::IronWorking,
+            TechId::Feudalism,
+        ]);
+        let a = unit(&mut s, 0, UnitKind::Spearman, hex(4, 4));
+        // Own territory + Iron supply so UpgradeUnit is valid.
+        for h in hex(4, 4).within(1) {
+            if let Some(t) = s.map.get_mut(h) {
+                t.owner = Some(PlayerId(0));
+            }
+        }
+        s.map.get_mut(hex(4, 5)).unwrap().resource = Some(crate::Resource::Iron);
+        s.units.get_mut(&a).unwrap().xp = threshold(3).unwrap();
+
+        // Tier 1 & Tier 2 do not assign a name.
+        let (s1, _) = resolve_units(
+            &s,
+            &orders(
+                0,
+                vec![Order::PromoteUnit {
+                    unit: a,
+                    perk: VeteranPerk::Bulwark,
+                }],
+            ),
+        );
+        assert_eq!(s1.units[&a].name, None);
+        let (s2, _) = resolve_units(
+            &s1,
+            &orders(
+                0,
+                vec![Order::PromoteUnit {
+                    unit: a,
+                    perk: VeteranPerk::HoldTheLine,
+                }],
+            ),
+        );
+        assert_eq!(s2.units[&a].name, None);
+
+        // Tier 3 assigns the deterministic default name.
+        let (s3, _) = resolve_units(
+            &s2,
+            &orders(
+                0,
+                vec![Order::PromoteUnit {
+                    unit: a,
+                    perk: VeteranPerk::Stalwart,
+                }],
+            ),
+        );
+        let expected = default_veteran_name(Faction::Rome, UnitKind::Spearman, a);
+        assert_eq!(s3.units[&a].name.as_deref(), Some(expected.as_str()));
+
+        // Custom rename persists across UpgradeUnit and JSON round-trip.
+        let (s4, _) = resolve_units(
+            &s3,
+            &orders(
+                0,
+                vec![Order::RenameUnit {
+                    unit: a,
+                    name: "  Iron   Cohort  ".into(),
+                }],
+            ),
+        );
+        assert_eq!(s4.units[&a].name.as_deref(), Some("Iron Cohort"));
+
+        let (upgraded, events) =
+            resolve_units(&s4, &orders(0, vec![Order::UpgradeUnit { unit: a }]));
+        assert_ne!(upgraded.units[&a].kind, UnitKind::Spearman, "{events:?}");
+        assert_eq!(upgraded.units[&a].name.as_deref(), Some("Iron Cohort"));
+
+        let json = serde_json::to_string(&upgraded).unwrap();
+        let reloaded: GameState = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.units[&a].name.as_deref(), Some("Iron Cohort"));
+    }
+
+    #[test]
+    fn rename_unit_validation_and_free_action_ordering() {
+        let mut s = game(&[0, 1]);
+        let a = unit(&mut s, 0, UnitKind::Spearman, hex(4, 4));
+        let settler = unit(&mut s, 0, UnitKind::Settler, hex(5, 4));
+
+        // Level 0, 1, 2 are refused.
+        for xp in [0, threshold(1).unwrap(), threshold(2).unwrap()] {
+            s.units.get_mut(&a).unwrap().xp = xp;
+            assert!(check_rename(&s, PlayerId(0), a, "Valid Name").is_err());
+        }
+
+        // Level 3 unlocks renaming; Settler and foreign owner stay refused.
+        s.units.get_mut(&a).unwrap().xp = threshold(3).unwrap();
+        assert!(check_rename(&s, PlayerId(1), a, "Stolen").is_err());
+        assert!(check_rename(&s, PlayerId(0), settler, "Settler Squad").is_err());
+
+        // Sanitization rules.
+        assert!(check_rename(&s, PlayerId(0), a, "   ").is_err());
+        assert!(check_rename(&s, PlayerId(0), a, "Bad\nName").is_err());
+        assert!(check_rename(&s, PlayerId(0), a, "Bad\tName").is_err());
+        assert!(check_rename(&s, PlayerId(0), a, &"A".repeat(MAX_UNIT_NAME_CHARS + 1)).is_err());
+        assert_eq!(
+            check_rename(&s, PlayerId(0), a, &"A".repeat(MAX_UNIT_NAME_CHARS)).unwrap(),
+            "A".repeat(MAX_UNIT_NAME_CHARS)
+        );
+        assert_eq!(
+            check_rename(&s, PlayerId(0), a, "  The   Old   Guard ").unwrap(),
+            "The Old Guard"
+        );
+
+        // Duplicate RenameUnit in one turn is refused by validate_orders.
+        let dup_errors = crate::validate_orders(
+            &s,
+            PlayerId(0),
+            &[
+                Order::RenameUnit {
+                    unit: a,
+                    name: "First".into(),
+                },
+                Order::RenameUnit {
+                    unit: a,
+                    name: "Second".into(),
+                },
+            ],
+        );
+        assert_eq!(dup_errors.len(), 1);
+        assert_eq!(dup_errors[0].index, 1);
+
+        // PromoteUnit (tier 3) + RenameUnit + MoveUnit all validate and resolve together;
+        // the custom name wins over the default tier-3 name.
+        s.units.get_mut(&a).unwrap().promotions =
+            vec![VeteranPerk::Bulwark, VeteranPerk::HoldTheLine];
+        let combo = vec![
+            Order::PromoteUnit {
+                unit: a,
+                perk: VeteranPerk::Stalwart,
+            },
+            Order::RenameUnit {
+                unit: a,
+                name: "Red Lions".into(),
+            },
+            Order::MoveUnit {
+                unit: a,
+                to: hex(5, 5),
+            },
+        ];
+        assert!(crate::validate_orders(&s, PlayerId(0), &combo).is_empty());
+        let (next, _) = resolve_units(&s, &orders(0, combo));
+        assert_eq!(next.units[&a].name.as_deref(), Some("Red Lions"));
+        assert_eq!(next.units[&a].pos, hex(5, 5));
+    }
+
+    #[test]
+    fn veteran_name_respects_fog_of_war_and_reports_on_unit_destroyed() {
+        let mut s = game(&[0, 1]);
+        let a = unit(&mut s, 0, UnitKind::Spearman, hex(2, 2));
+        let b = unit(&mut s, 1, UnitKind::Spearman, hex(10, 10));
+        s.units.get_mut(&a).unwrap().xp = threshold(3).unwrap();
+        s.units.get_mut(&a).unwrap().name = Some("1st Legio".into());
+        s.units.get_mut(&b).unwrap().xp = threshold(3).unwrap();
+        s.units.get_mut(&b).unwrap().name = Some("Hidden Guard".into());
+
+        // Hidden enemy unit is not in P0's view, so its name is never leaked.
+        let view_p0 = crate::view::player_view(&s, PlayerId(0));
+        assert_eq!(
+            view_p0
+                .units
+                .iter()
+                .find(|u| u.id == a)
+                .and_then(|u| u.name.as_deref()),
+            Some("1st Legio")
+        );
+        assert!(view_p0.units.iter().all(|u| u.id != b));
+
+        // Once b moves into sight, its veteran name becomes visible.
+        s.units.get_mut(&b).unwrap().pos = hex(3, 2);
+        let view_p0_seen = crate::view::player_view(&s, PlayerId(0));
+        assert_eq!(
+            view_p0_seen
+                .units
+                .iter()
+                .find(|u| u.id == b)
+                .and_then(|u| u.name.as_deref()),
+            Some("Hidden Guard")
+        );
+
+        // Destroying a named veteran records unit_name on Event::UnitDestroyed.
+        let mut events = Vec::new();
+        crate::rules::battle::destroy_unit(&mut s, a, &mut events);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::UnitDestroyed {
+                unit,
+                unit_name: Some(name),
+                ..
+            } if *unit == a && name == "1st Legio"
+        )));
+    }
+
+    #[test]
+    fn sanitize_unit_name_rejects_invisible_and_bidi_formatting_and_counts_scalars() {
+        // Zero-width space, BOM, soft hyphen, and bidi override/isolate marks are rejected.
+        assert!(sanitize_unit_name("\u{200B}").is_err());
+        assert!(sanitize_unit_name("\u{FEFF}").is_err());
+        assert!(sanitize_unit_name("Iron\u{AD}Guard").is_err());
+        assert!(sanitize_unit_name("Guard\u{202E}txt").is_err());
+        assert!(sanitize_unit_name("\u{2066}Legio\u{2069}").is_err());
+        assert!(sanitize_unit_name("1st\u{061C}Legio").is_err());
+
+        // Supplementary characters (non-BMP, 2 UTF-16 code units each) are counted by Unicode scalar value.
+        let max_astral = "🛡".repeat(MAX_UNIT_NAME_CHARS);
+        assert_eq!(sanitize_unit_name(&max_astral), Ok(max_astral));
+        let over_astral = "🛡".repeat(MAX_UNIT_NAME_CHARS + 1);
+        assert!(sanitize_unit_name(&over_astral).is_err());
+    }
+
+    #[test]
+    fn invalid_first_rename_followed_by_valid_rename_matches_in_validation_and_resolution() {
+        let mut s = game(&[0, 1]);
+        let a = unit(&mut s, 0, UnitKind::Spearman, hex(4, 4));
+        s.units.get_mut(&a).unwrap().xp = threshold(3).unwrap();
+        s.units.get_mut(&a).unwrap().promotions = vec![
+            VeteranPerk::Bulwark,
+            VeteranPerk::HoldTheLine,
+            VeteranPerk::Stalwart,
+        ];
+        s.units.get_mut(&a).unwrap().name = Some("1st Legio".into());
+
+        let batch = vec![
+            Order::RenameUnit {
+                unit: a,
+                name: "   ".into(),
+            },
+            Order::RenameUnit {
+                unit: a,
+                name: "Iron Wolves".into(),
+            },
+        ];
+
+        // Validation rejects only order 0 (invalid name) and accepts order 1.
+        let errs = crate::validate_orders(&s, PlayerId(0), &batch);
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].index, 0);
+
+        // Resolution agrees: emits 1 OrderFailed for order 0 and applies order 1's valid name.
+        let (next, events) = resolve_units(&s, &orders(0, batch));
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, Event::OrderFailed { .. }))
+            .collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(next.units[&a].name.as_deref(), Some("Iron Wolves"));
     }
 }

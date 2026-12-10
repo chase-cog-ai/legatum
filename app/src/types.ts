@@ -24,7 +24,7 @@ export type Terrain =
   | 'Tundra'
   | 'Mountains';
 
-export type Faction = 'Switzerland' | 'India' | 'Byzantium' | 'Germany' | 'Celts' | 'Mongols' | 'Sparta' | 'Athens' | 'Aztecs' | 'Egypt' | 'Rome';
+export type Faction = 'Switzerland' | 'India' | 'Byzantium' | 'Germany' | 'Celts' | 'Mongols' | 'Sparta' | 'Athens' | 'Aztecs' | 'Egypt' | 'Rome' | 'Russia' | 'Inca';
 export type UnitKind =
   | 'Scout' | 'Settler' | 'Spearman' | 'Archer' | 'Pikeman' | 'Crossbowman' | 'Musketman'
   | 'Horseman' | 'Knight' | 'Cavalry' | 'Tank' | 'AutonomousArmour'
@@ -386,6 +386,8 @@ export interface UnitView {
   xp_next?: number | null;
   /** Chosen A/B veteran specializations (public, like `level`). */
   promotions?: VeteranPerk[];
+  /** Deterministic or player-chosen veteran name (visible only where the unit is visible). */
+  name?: string | null;
   /** Own ground combat units only: binary A/B specializations ready to pick via `PromoteUnit`. */
   promotion_choices?: [VeteranPerk, VeteranPerk] | null;
   /** Own units only, occupation lock: the civ this unit is locked in its city against. */
@@ -446,7 +448,7 @@ export interface ProductionOption {
   buy_blocker?: string | null;
   /** Why buying is blocked, as data (core `economy::BuyBlock`); absent when it isn't blocked. */
   buy_block?: BuyBlock;
-  buy_quote?: { production: Breakdown; gold_percent: number; additional_settler_production: number } | null;
+  buy_quote?: { production: Breakdown; gold_percent: number; discount_percent?: number; additional_settler_production: number } | null;
   yields: CityYields;
   turns: number;
   /** Strategic supply the item uses (1 of this resource) for as long as it exists. */
@@ -459,6 +461,8 @@ export interface ProductionOption {
   improvement?: ImprovementPreview | null;
   /** The current tile income this wonder replaces on completion. */
   wonder?: WonderPreview | null;
+  /** True when completing or buying this item consumes 1 city population (Settlers, and Russian land military under Mass Conscription). */
+  consumes_population?: boolean;
 }
 
 /** Progress a city put into an item it switched away from; it waits for that item only. */
@@ -616,7 +620,7 @@ export interface CityView {
 export type VpSource = { kind: 'GreatWork'; of: PlayerId } | { kind: 'FactionGoal'; of: PlayerId } | { kind: 'EraObjective'; era: number } | { kind: 'CapitalTaken'; capital: CityId } | { kind: 'CapitalSacked'; capital: CityId };
 
 /** Core `goals::GoalRule`: which rule a goal follows (the Aztecs use the Swarm rule for the New Fire). */
-export type GoalRule = 'None' | 'Hoard' | 'Swarm' | 'Sakoku' | 'Diwan' | 'Walls' | 'Factories' | 'Wild' | 'Retire' | 'Hall' | 'Broadcast' | 'Colonia' | 'Tomb';
+export type GoalRule = 'None' | 'Hoard' | 'Swarm' | 'Sakoku' | 'Diwan' | 'Walls' | 'Factories' | 'Wild' | 'Retire' | 'Hall' | 'Broadcast' | 'Colonia' | 'Tomb' | 'ScorchedEarth';
 
 export interface PlayerPublic {
   id: PlayerId;
@@ -1047,6 +1051,15 @@ interface BarbarianCampView {
   visible: boolean;
 }
 
+/** Russia's Scorched Earth action (core `rules::actions::ScorchedEarthView`; own view only). */
+export interface ScorchedEarthView {
+  required: number;
+  standing?: number;
+  improvements: number;
+  strategic_deposits: number;
+  blocker?: string | null;
+}
+
 /** One city's share of the New Fire (core `events::SwarmLoss`). */
 interface SwarmLoss { city: CityId; lost: number; population: number; tiles: number }
 
@@ -1143,6 +1156,8 @@ interface WildView {
 /** The viewer's one-time actions (core `rules::actions::ActionsView`). */
 export interface ActionsView {
   swarm?: SwarmView | null;
+  /** Russia: Scorched Earth (absent once enacted or for other empires). */
+  scorched_earth?: ScorchedEarthView | null;
   sakoku?: SakokuView | null;
   /** Egypt: the Royal Tomb (absent for every other empire). */
   tomb?: TombView | null;
@@ -1374,6 +1389,8 @@ export type Order =
   | { type: 'UpgradeSiege'; unit: UnitId }
   /** Choose one of the two A/B veteran specializations for a ground combat unit (core `Order::PromoteUnit`). */
   | { type: 'PromoteUnit'; unit: UnitId; perk: VeteranPerk }
+  /** Rename a level 3+ ground combat veteran (core `Order::RenameUnit`). */
+  | { type: 'RenameUnit'; unit: UnitId; name: string }
   /** Land military unit pillages an at-War empire's improved resource tile (core `Order::Pillage`). */
   | { type: 'Pillage'; unit: UnitId }
   | { type: 'Action'; action: GameAction }
@@ -1391,6 +1408,8 @@ export type Order =
 export type GameAction =
   /** The New Fire (Swarm): offer `goals::AZTEC_NEW_FIRE_POPULATION`, biggest cities first. */
   | { action: 'Swarm' }
+  /** Russia, Scorched Earth: destroy all owned tile improvements (min 20) for +2 permanent VP. */
+  | { action: 'ScorchedEarth' }
   /** Japan, Sakoku: close the country (`close: true`) or reopen it. */
   | { action: 'Sakoku'; close: boolean }
   /** Egypt, the Royal Tomb: start (or resume) the work (`build: true`) or pause it. */
@@ -1495,7 +1514,7 @@ export type Event =
       /** A melee hit on a unit moving away (G21): no fortification; if it survived, it went on. */
       defender_leaving?: boolean;
     }
-  | { type: 'UnitDestroyed'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; at: Hex }
+  | { type: 'UnitDestroyed'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; at: Hex; unit_name?: string | null }
   | { type: 'UnitDisbanded'; unit: UnitId; owner: PlayerId; reason: string; }
   | { type: 'SettlerCaptured'; unit: UnitId; from: PlayerId; to: PlayerId; at: Hex }
   | { type: 'CityFounded'; city: CityId; owner: PlayerId; name: string; at: Hex }
@@ -1546,6 +1565,7 @@ export type Event =
   | { type: 'FactionGoalLost'; player: PlayerId; faction: Faction; vp: number }
   | { type: 'FlowerWars'; city: CityId; owner: PlayerId; population: number }
   | { type: 'SwarmUnleashed'; player: PlayerId; cities: SwarmLoss[] }
+  | { type: 'ScorchedEarth'; player: PlayerId; improvements_destroyed: number; strategic_destroyed: number }
   /** A legacy Sakoku scenario closed the country. Public. */
   | { type: 'SakokuClosed'; player: PlayerId }
   /** India reopened the country after `turns` turn ends closed. Public. */
@@ -1573,8 +1593,8 @@ export type Event =
   | { type: 'ResourcesRevealed'; player: PlayerId; resource: Resource; city: CityId | null; sources: number; supply: number }
   /** The number of your buildings and units idle for lack of `resource` changed (0: supply covers every user again). */
   | { type: 'SupplyShortage'; player: PlayerId; resource: Resource; idle: number; supplied: number; used: number }
-  | { type: 'UnitPromoted'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; level: number; at: Hex }
-  | { type: 'UnitSpecialized'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; perk: VeteranPerk; healed: number; at: Hex }
+  | { type: 'UnitPromoted'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; level: number; healed: number; at: Hex }
+  | { type: 'UnitSpecialized'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; perk: VeteranPerk; at: Hex }
   | { type: 'SpartaKillHeal'; player: PlayerId; unit: UnitId; victim_owner: PlayerId; unit_kind: UnitKind; hp_healed: number }
   | { type: 'SpartaConquest'; city: CityId; player: PlayerId; units_healed: number }
   | { type: 'OrderFailed'; player: PlayerId; reason: string }

@@ -292,6 +292,10 @@ const CASES: Record<Event['type'], [string, Event, Tone][]> = {
     ['yours', ev({ type: 'SwarmUnleashed', player: 0, cities: [{ city: 1, lost: 20, population: 5, tiles: 20 }] }), 'good'],
     ['theirs', ev({ type: 'SwarmUnleashed', player: 2, cities: [{ city: 5, lost: 20, population: 5, tiles: 20 }] }), 'neutral'],
   ],
+  ScorchedEarth: [
+    ['yours', ev({ type: 'ScorchedEarth', player: 0, improvements_destroyed: 20, strategic_destroyed: 2 }), 'good'],
+    ['theirs', ev({ type: 'ScorchedEarth', player: 2, improvements_destroyed: 20, strategic_destroyed: 2 }), 'neutral'],
+  ],
   SignalBroadcast: [
     ['yours', ev({ type: 'SignalBroadcast', from: 0, receivers: [2], techs_each: 3 }), 'good'],
     ['you receive', ev({ type: 'SignalBroadcast', from: 2, receivers: [0], techs_each: 3 }), 'good'],
@@ -315,8 +319,8 @@ const CASES: Record<Event['type'], [string, Event, Tone][]> = {
     ['restored, yours', ev({ type: 'SupplyShortage', player: 0, resource: 'Iron', idle: 0, supplied: 8, used: 8 }), 'good'],
     ['a rival’s', ev({ type: 'SupplyShortage', player: 2, resource: 'Iron', idle: 2, supplied: 6, used: 8 }), 'neutral'],
   ],
-  UnitPromoted: [['yours', ev({ type: 'UnitPromoted', unit: 7, owner: 0, unit_kind: 'Archer', level: 2, at }), 'good']],
-  UnitSpecialized: [['yours', ev({ type: 'UnitSpecialized', unit: 7, owner: 0, unit_kind: 'Spearman', perk: 'Shock', healed: 20, at }), 'good']],
+  UnitPromoted: [['yours', ev({ type: 'UnitPromoted', unit: 7, owner: 0, unit_kind: 'Archer', level: 2, healed: 0, at }), 'good']],
+  UnitSpecialized: [['yours', ev({ type: 'UnitSpecialized', unit: 7, owner: 0, unit_kind: 'Spearman', perk: 'Shock', at }), 'good']],
   OrderFailed: [['yours', ev({ type: 'OrderFailed', player: 0, reason: 'no' }), 'bad']],
   PlayerEliminated: [
     ['you', ev({ type: 'PlayerEliminated', player: 0 }), 'bad'],

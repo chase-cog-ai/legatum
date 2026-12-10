@@ -15,13 +15,13 @@ import { YIELD_LABEL, type YieldKey } from './yieldKeys';
 import { strategyTip, supportSuggestion, tipKind, type TipLog } from './advisorTips';
 import type { LockLog } from './advisorTips';
 import { occupiedCityName } from './forecastWarnings';
-import { PROMOTION_HEAL_HP, perkName } from '../promotion';
+import { perkName } from '../promotion';
 import type { BattleForecast, BuildingKind, CityView, Event, Hex, Order, OrderError, PlayerView, ProductionItem, TechId, UnitView } from '../types';
 import type { TurnReport } from '../store';
 
 /** Keep the old key: disabling first-game hints also disables the advisor. */
 export const ADVISOR_KEY = 'legatum.first-game-hints.v2';
-export type AdvisorTarget = { kind: 'tile'; hex: Hex } | { kind: 'control'; name: 'research' | 'turn' | 'race' | 'diplomacy' | 'rivalRow' | 'coalition' | 'found' | 'pillage' | 'promote' | 'fortify' | 'explore' | 'skip' | 'ranged' | 'build' | 'tech' | 'queueTech' | 'researchQueue' | 'closeResearch' | 'buyTile' | 'buyCity' | 'buyItem' | 'automate' | 'queueBuild' | 'heal' | 'autoFire' | 'upgrade' | 'airRecon' | 'ping' | 'siege' | 'mapYields' | 'cities' | 'egyptGrow' | 'ageCardPay' | 'ageCard'; value?: string } | null;
+export type AdvisorTarget = { kind: 'tile'; hex: Hex } | { kind: 'control'; name: 'research' | 'turn' | 'race' | 'diplomacy' | 'rivalRow' | 'coalition' | 'found' | 'pillage' | 'promote' | 'renameVeteran' | 'fortify' | 'explore' | 'skip' | 'ranged' | 'build' | 'tech' | 'queueTech' | 'researchQueue' | 'closeResearch' | 'buyTile' | 'buyCity' | 'buyItem' | 'automate' | 'queueBuild' | 'heal' | 'autoFire' | 'upgrade' | 'airRecon' | 'ping' | 'siege' | 'mapYields' | 'cities' | 'egyptGrow' | 'ageCardPay' | 'ageCard'; value?: string } | null;
 export interface AdvisorStep { instruction: string; key?: string; target: AdvisorTarget }
 export interface Suggestion { id: string; title: string; why: string; /** A second, quieter line: how a rule works, for the first showings. */ detail?: string; steps: AdvisorStep[]; current: number; acknowledge?: boolean; tip?: boolean }
 export interface AdvisorContext {
@@ -187,7 +187,7 @@ export function advisorWhy(order: Order, view: PlayerView, city?: CityView, unit
     return 'Pillaging stops the enemy tile’s improvement bonus until repaired.';
   }
   if (order.type === 'PromoteUnit') {
-    return `Choose ${perkName(order.perk)} to keep its perk permanently and heal up to ${PROMOTION_HEAL_HP} health. Promoting uses the unit’s turn.`;
+    return `Choose ${perkName(order.perk)} to keep its perk permanently. Promoting is a free action — this unit still acts this turn.`;
   }
   if (order.type === 'SleepUnit') return unit && canUnitFortify(view, unit) ? 'Fortified units defend better and heal.' : 'Sleeping keeps this unit in place. A nearby enemy can wake it.';
   if (order.type === 'SkipUnit') return 'This unit can wait until the next turn.';
@@ -274,7 +274,7 @@ function researchSuggestion(ctx: AdvisorContext, order?: Extract<Order, { type: 
   const steps: AdvisorStep[] = [
     { instruction: `${ctx.touch ? 'Tap' : 'Click'} Research at the top.`, key: ctx.touch ? undefined : 'T', target: control('research') },
     { instruction: names[0] ? `${ctx.touch ? 'Tap' : 'Click'} ${names[0]}.` : 'Choose a technology.', target: techs[0] ? control('tech', techs[0]) : null },
-    ...techs.slice(1).map((tech): AdvisorStep => ({ instruction: ctx.touch ? `Tap + on ${TECH_NAME[tech]} to queue it next.` : `Shift+click ${TECH_NAME[tech]} (or click +) to queue it next.`, target: control('queueTech', tech) })),
+    ...techs.slice(1).map((tech): AdvisorStep => ({ instruction: `${ctx.touch ? 'Tap' : 'Click'} + on ${TECH_NAME[tech]} to queue it next.`, target: control('queueTech', tech) })),
   ];
   const firstTech = techs[0];
   return { id: 'research', title, why: order && firstTech ? researchWhy({ type: 'SetResearch', tech: firstTech }, ctx.view) : RESEARCH_FALLBACK,
@@ -409,7 +409,7 @@ export function advisorSuggestion(ctx: AdvisorContext, seen: readonly string[], 
       why: queue.length ? 'Queued technologies keep research moving. Clicking a later technology sets your path there; Shift+click or + adds to your queue.' : 'Choose a technology to resume research.',
       steps: [{ instruction: `${ctx.touch ? 'Tap' : 'Click'} Research at the top.`, target: control('research') },
         { instruction: queue.length
-          ? (ctx.touch ? `Tap + on ${TECH_NAME[nextTech]} to queue it next.` : `Shift+click ${TECH_NAME[nextTech]} (or click +) to queue it next.`)
+          ? `${ctx.touch ? 'Tap' : 'Click'} + on ${TECH_NAME[nextTech]} to queue it next.`
           : `${ctx.touch ? 'Tap' : 'Click'} ${TECH_NAME[nextTech]} to research it next.`, target: control('queueTech', nextTech) }] };
   }
   const pendingQueue = pendingResearchQueue(orders);
@@ -541,6 +541,8 @@ function savePreferences({ enabled, seen, practice, tips, locks }: AdvisorPrefer
   try { globalThis.localStorage?.setItem(ADVISOR_KEY, JSON.stringify({ enabled, seen, practice, tips, locks })); } catch { /* Session state still works. */ }
 }
 interface AdvisorState extends AdvisorPreferences {
+  /** The suggestion the card shows now (null when none), so other parts of the layout can make room for it. */
+  showing: string | null;
   skippedTurn: number;
   skipped: string[];
   markSeen(id: string, turn?: number): void;
@@ -557,7 +559,7 @@ interface AdvisorState extends AdvisorPreferences {
   setEnabled(enabled: boolean): void;
 }
 export const useAdvisor = create<AdvisorState>((set) => ({
-  ...readAdvisorPreferences(), discoveryTurn: -1, skippedTurn: -1, skipped: [], practisedTurn: -1, practised: [],
+  ...readAdvisorPreferences(), showing: null, discoveryTurn: -1, skippedTurn: -1, skipped: [], practisedTurn: -1, practised: [],
   practise: (kinds, turn) => set((s) => {
     const done = s.practisedTurn === turn ? s.practised : [];
     const fresh = [...new Set(kinds)].filter((k) => !done.includes(k));

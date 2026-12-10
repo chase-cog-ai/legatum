@@ -147,6 +147,21 @@ pub fn order_unit(order: &Order) -> Option<UnitId> {
     }
 }
 
+pub(super) fn remove_disbanded(state: &mut GameState, id: UnitId) {
+    if state.units.remove(&id).is_none() {
+        state.aircraft.retain(|a| a.id != id);
+    }
+}
+
+fn disband(state: &mut GameState, player: PlayerId, id: UnitId, events: &mut Vec<Event>) {
+    remove_disbanded(state, id);
+    events.push(Event::UnitDisbanded {
+        unit: id,
+        owner: player,
+        reason: "Disbanded by order".into(),
+    });
+}
+
 /// Gold to upgrade a unit of this kind, if it has an upgrade.
 pub fn upgrade_cost(kind: UnitKind) -> Option<i32> {
     upgrade_cost_for(Faction::India, kind)
@@ -162,6 +177,9 @@ pub fn upgrade_cost_for(faction: Faction, kind: UnitKind) -> Option<i32> {
 
 /// Gold for one upgrade step from `kind` to `to`.
 fn step_cost_for(faction: Faction, kind: UnitKind, to: UnitKind) -> i32 {
+    if faction == Faction::Inca {
+        return 0;
+    }
     // Never negative: a faction piece dearer than what it upgrades to (a Keshig is close to a
     // Cataphract's price) upgrades for nothing rather than for a refund.
     let diff =
@@ -188,8 +206,18 @@ fn step_price(
     to: UnitKind,
     assume_logistics: bool,
 ) -> Breakdown {
+    let faction = state.player(player).faction;
+    if data::no_gold_rules(state.setup.rule_experiments.faction_rules_off, faction) {
+        let mut b = Breakdown::default();
+        b.add("Mit'a: free upgrade", 0);
+        return b;
+    }
     let base = step_cost_for(Faction::India, kind, to);
-    let modified = step_cost_for(state.player(player).faction, kind, to);
+    let modified = if faction == Faction::Inca {
+        base
+    } else {
+        step_cost_for(faction, kind, to)
+    };
     let mut b = Breakdown::default();
     b.add("Base upgrade Gold", base);
     b.add("Faction", modified - base);
@@ -373,7 +401,14 @@ pub fn check_upgrade(
             data::tech_name(t)
         ));
     }
-    if state.map.get(u.pos).and_then(|t| t.owner) != Some(player) {
+    if data::no_gold_rules(
+        state.setup.rule_experiments.faction_rules_off,
+        state.player(player).faction,
+    ) {
+        if !state.cities_of(player).any(|c| c.pos == u.pos) {
+            return Err("Inca units must stand in an own city to upgrade.".into());
+        }
+    } else if state.map.get(u.pos).and_then(|t| t.owner) != Some(player) {
         return Err("units upgrade only in own territory".into());
     }
     let (to, _, price) =
@@ -439,6 +474,18 @@ pub(crate) fn validate_unit_order(
     view: &mut Option<PlayerView>,
 ) -> Result<(), String> {
     let id = order_unit(order).expect("unit order");
+    if matches!(order, Order::DisbandUnit { .. })
+        && let Ok((aircraft, _)) = super::air::own_plane(state, player, id)
+    {
+        return if acted.insert(id) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Your {} already has an order this turn (one per aircraft)",
+                data::unit_name_for(state.player(player).faction, aircraft.kind)
+            ))
+        };
+    }
     let u = state
         .units
         .get(&id)
@@ -661,8 +708,15 @@ pub fn resolve_pillage(
         if barbarian {
             super::barbarians::add_plunder(state, unit_id, pos, gold_amount);
         } else if gold_amount > 0 {
-            let before = state.player(player).gold;
-            state.player_mut(player).gold = crate::validation::credit_gold(before, gold_amount);
+            if data::no_gold_rules(
+                state.setup.rule_experiments.faction_rules_off,
+                state.player(player).faction,
+            ) {
+                gold_amount = 0;
+            } else {
+                let before = state.player(player).gold;
+                state.player_mut(player).gold = crate::validation::credit_gold(before, gold_amount);
+            }
         }
         state.map.get_mut(pos).expect("tile").pillaged = true;
         events.push(Event::TilePillaged {
@@ -897,20 +951,48 @@ pub fn apply_unit_orders(
                     let kind = u.kind;
                     let pos = u.pos;
                     u.promotions.push(*perk);
-                    let before_hp = u.hp;
-                    u.hp = (u.hp + super::promotion::PROMOTION_HEAL_HP).min(data::UNIT_HP);
-                    let healed = u.hp - before_hp;
+                    let took_third = u.promotions.len()
+                        == usize::from(super::promotion::MAX_VETERAN_TIERS)
+                        && u.name.is_none();
                     u.moves_left += super::promotion::movement_bonus(&[*perk]);
+                    if took_third {
+                        let faction = state.player(player).faction;
+                        let default_name =
+                            super::promotion::default_veteran_name(faction, kind, *id);
+                        state.units.get_mut(id).expect("unit").name = Some(default_name);
+                    }
                     events.push(Event::UnitSpecialized {
                         unit: *id,
                         owner: player,
                         unit_kind: kind,
                         perk: *perk,
-                        healed,
                         at: pos,
                     });
                 }
                 Err(r) => events.push(fail(format!("Promotion of unit {} failed: {r}", id.0))),
+            }
+        }
+    }
+    // Free-action veteran renames resolve right after promotions so a unit picking its 3rd perk
+    // and receiving a custom name on the same turn keeps the player's chosen name.
+    for (&player, os) in orders {
+        let mut renamed = BTreeSet::new();
+        for order in os.iter() {
+            let Order::RenameUnit { unit: id, name } = order else {
+                continue;
+            };
+            let fail = |reason: String| Event::OrderFailed { player, reason };
+            match super::promotion::check_rename(state, player, *id, name) {
+                Err(r) => events.push(fail(format!("Rename of unit {} failed: {r}", id.0))),
+                Ok(_) if !renamed.insert(*id) => {
+                    events.push(fail(format!(
+                        "Unit {} already had a rename order this turn; extra order ignored",
+                        id.0
+                    )));
+                }
+                Ok(clean) => {
+                    state.units.get_mut(id).expect("unit").name = Some(clean);
+                }
             }
         }
     }
@@ -919,9 +1001,22 @@ pub fn apply_unit_orders(
         let mut view = None;
         for order in os.iter() {
             let Some(id) = order_unit(order) else {
+                if let Some(plane) = super::air::mission_plane(order)
+                    && super::air::own_plane(state, player, plane).is_ok()
+                {
+                    acted.insert(plane);
+                }
                 continue;
             };
             let fail = |reason: String| Event::OrderFailed { player, reason };
+            let unit = state.units.get(&id).filter(|u| u.owner == player);
+            if unit.is_none()
+                && !(matches!(order, Order::DisbandUnit { .. })
+                    && super::air::own_plane(state, player, id).is_ok())
+            {
+                events.push(fail(NO_SUCH_UNIT.into()));
+                continue;
+            }
             if !acted.insert(id) {
                 events.push(fail(format!(
                     "Unit {} already had an order this turn; extra order ignored",
@@ -929,8 +1024,8 @@ pub fn apply_unit_orders(
                 )));
                 continue;
             }
-            let Some(u) = state.units.get(&id).filter(|u| u.owner == player) else {
-                events.push(fail(NO_SUCH_UNIT.into()));
+            let Some(u) = unit else {
+                disband(state, player, id, events);
                 continue;
             };
             if let Some(reason) = occupation_refusal(state, u, order) {
@@ -1091,14 +1186,7 @@ pub fn apply_unit_orders(
                         events.push(fail(format!("Unit {} cannot found a city", id.0)));
                     }
                 }
-                Order::DisbandUnit { .. } => {
-                    state.units.remove(&id);
-                    events.push(Event::UnitDisbanded {
-                        unit: id,
-                        owner: player,
-                        reason: "Disbanded by order".into(),
-                    });
-                }
+                Order::DisbandUnit { .. } => disband(state, player, id, events),
                 Order::RangedAttack { target, .. } => {
                     let u = state.units.get_mut(&id).expect("unit");
                     u.goto = None;
@@ -1260,26 +1348,38 @@ pub fn explore_ruin(state: &mut GameState, unit: UnitId, events: &mut Vec<Event>
             RuinReward::FreeScout { unit: scout }
         }
         _ => {
-            let amount = RUIN_GOLD;
-            let before = state.player(owner).gold;
-            let balance = crate::validation::credit_gold(before, amount);
-            let affordable = state
-                .cities_of(owner)
-                .filter(|c| c.resistance == 0)
-                .filter_map(|c| {
-                    let cost = crate::economy::buy_cost(state, c)?;
-                    (cost > before && cost <= balance).then_some(RuinBuy {
-                        city: c.id,
-                        item: c.producing?,
-                        cost,
+            if data::no_gold_rules(
+                state.setup.rule_experiments.faction_rules_off,
+                state.player(owner).faction,
+            ) {
+                state.player_mut(owner).science_stored =
+                    crate::validation::add_stored(state.player(owner).science_stored, RUIN_SCIENCE);
+                RuinReward::Science {
+                    amount: RUIN_SCIENCE,
+                    research: None,
+                }
+            } else {
+                let amount = RUIN_GOLD;
+                let before = state.player(owner).gold;
+                let balance = crate::validation::credit_gold(before, amount);
+                let affordable = state
+                    .cities_of(owner)
+                    .filter(|c| c.resistance == 0)
+                    .filter_map(|c| {
+                        let cost = crate::economy::buy_cost(state, c)?;
+                        (cost > before && cost <= balance).then_some(RuinBuy {
+                            city: c.id,
+                            item: c.producing?,
+                            cost,
+                        })
                     })
-                })
-                .min_by_key(|b| (b.cost, b.city));
-            state.player_mut(owner).gold = balance;
-            RuinReward::Gold {
-                amount,
-                balance,
-                affordable,
+                    .min_by_key(|b| (b.cost, b.city));
+                state.player_mut(owner).gold = balance;
+                RuinReward::Gold {
+                    amount,
+                    balance,
+                    affordable,
+                }
             }
         }
     };
@@ -1406,9 +1506,38 @@ pub fn resting_heal(state: &GameState, u: &crate::state::Unit) -> Breakdown {
             data::HEAL_FIELD
         },
     );
+    // Replaceable Parts: field repairs away from home.
+    if !home
+        && state
+            .player(u.owner)
+            .techs
+            .contains(&TechId::ReplaceableParts)
+    {
+        result.add("Replaceable Parts", data::REPLACEABLE_PARTS_FIELD_HEAL);
+    }
+    // Mass Mobilisation: replacements reach a unit at home.
+    if home
+        && state
+            .player(u.owner)
+            .techs
+            .contains(&TechId::MassMobilisation)
+    {
+        result.add("Mass Mobilisation", data::MASS_MOBILISATION_HOME_HEAL);
+    }
     let perk_heal = super::promotion::rest_heal_bonus(&u.promotions);
     if perk_heal > 0 {
         result.add("Stalwart", perk_heal);
+    }
+    if let Some(city) = state.city_at(u.pos)
+        && state.same_team(u.owner, city.owner)
+        && data::has_building(&city.buildings, BuildingKind::Roadworks)
+        && data::is_tambos_rules(
+            state.setup.rule_experiments.faction_rules_off,
+            state.player(city.owner).faction,
+            BuildingKind::Roadworks,
+        )
+    {
+        result.add("Tambos", data::TAMBOS_HEAL_BONUS);
     }
     result
 }

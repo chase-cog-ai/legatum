@@ -1,8 +1,8 @@
-// Opt-in 2D animated unit spritesheet loader & frame selector (Issue #1042 experiment).
-// Default mode is `'off'`: zero atlases are loaded and default playtests stay 100% unchanged.
+// 2D animated unit spritesheet loader & frame selector (#1042, #1114).
+// Defaults to `'painterly'` with idle enabled; `?sprites=off` or `prefers-reduced-motion: reduce` loads zero atlases.
 import type { Faction, UnitKind } from './types';
 import { iconLoaded } from './icons';
-import { unitArtSlug } from './unitArt';
+import { barbarianArtSlug, unitArtSlug } from './unitArt';
 
 export type UnitSpriteMode = 'off' | 'painterly' | 'pixel' | 'base';
 export type UnitAnimCycle = 'idle' | 'move' | 'attack';
@@ -25,6 +25,8 @@ export interface UnitAnimMeta {
   pivot: [number, number];
   /** Standing figure height as a fraction of cell height, so map scale matches the static miniature. */
   figureHeightFrac?: number;
+  /** Pivot-centred width of the widest idle or move silhouette, as a fraction of cell width. */
+  figureWidthFrac?: number;
   facings: UnitAnimFacing[];
   frames: number;
   cycles: Partial<Record<UnitAnimCycle, UnitAnimCycleMeta>>;
@@ -72,7 +74,7 @@ for (const [path, url] of Object.entries(animSheetUrls)) {
   if (m) sheetUrlByKey.set(`${m[1]}|${m[2]}`, url);
 }
 
-/** Current opt-in spritesheet experiment mode (`?sprites=painterly|pixel|base` or localStorage). Defaults to `'off'`. */
+/** Current spritesheet mode (`?sprites=off|painterly|pixel|base` or localStorage). Defaults to `'painterly'`. */
 export function unitSpriteMode(): UnitSpriteMode {
   try {
     const q = typeof globalThis.location?.search === 'string'
@@ -84,10 +86,10 @@ export function unitSpriteMode(): UnitSpriteMode {
   } catch {
     // Ignore restricted storage/location in headless or test environments.
   }
-  return 'off';
+  return 'painterly';
 }
 
-/** Whether looping `idle` animation is enabled alongside move/attack (`?spritesIdle=1`). Defaults to `false`. */
+/** Whether looping `idle` animation is enabled alongside move/attack (`?spritesIdle=0|1`). Defaults to `true`. */
 export function unitSpriteIdleEnabled(): boolean {
   try {
     const q = typeof globalThis.location?.search === 'string'
@@ -95,10 +97,13 @@ export function unitSpriteIdleEnabled(): boolean {
       : null;
     if (q === '1' || q === 'true') return true;
     if (q === '0' || q === 'false') return false;
-    return globalThis.localStorage?.getItem(SPRITE_IDLE_KEY) === '1';
+    const saved = globalThis.localStorage?.getItem(SPRITE_IDLE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+    if (saved === '1' || saved === 'true') return true;
   } catch {
-    return false;
+    // Ignore restricted storage/location in headless or test environments.
   }
+  return true;
 }
 
 export interface UnitSpriteConfig {
@@ -112,9 +117,14 @@ export function resolveUnitSpriteConfig(): UnitSpriteConfig {
   return { mode, idle: mode !== 'off' && unitSpriteIdleEnabled() };
 }
 
-export function unitAnimMeta(kind: UnitKind, faction: Faction | undefined, mode: UnitSpriteMode = unitSpriteMode()): UnitAnimMeta | null {
+export function unitAnimMeta(
+  kind: UnitKind,
+  faction: Faction | undefined,
+  mode: UnitSpriteMode = unitSpriteMode(),
+  barbarian = false,
+): UnitAnimMeta | null {
   if (mode === 'off') return null;
-  const slug = unitArtSlug(kind, faction);
+  const slug = barbarian ? barbarianArtSlug(kind) : unitArtSlug(kind, faction);
   return metaByModeSlug.get(`${mode}|${slug}`) ?? null;
 }
 
@@ -124,11 +134,13 @@ const drawnBySlug = new Map<string, Record<UnitAnimCycle, number>>();
 let contactFrameDrawn = false;
 const contactFrameSlugs = new Set<string>();
 
+const sheetReady = (img: HTMLImageElement | null | undefined): img is HTMLImageElement => !!img && img.complete && img.naturalWidth > 0;
+
 function loadSheet(mode: Exclude<UnitSpriteMode, 'off'>, filename: string): HTMLImageElement | null {
   const key = `${mode}|${filename}`;
   if (sheetImages.has(key)) {
     const img = sheetImages.get(key)!;
-    return img && img.complete && img.naturalWidth > 0 ? img : null;
+    return sheetReady(img) ? img : null;
   }
   const url = sheetUrlByKey.get(key);
   if (!url || typeof Image === 'undefined') {
@@ -140,6 +152,49 @@ function loadSheet(mode: Exclude<UnitSpriteMode, 'off'>, filename: string): HTML
   img.src = url;
   sheetImages.set(key, img);
   return null;
+}
+
+/** A unit that plays its attack cycle in a turn's combat playback. */
+export interface UnitAnimAttacker {
+  kind: UnitKind;
+  faction: Faction | undefined;
+  barbarian: boolean;
+  attackKind: 'melee' | 'ranged';
+}
+
+/**
+ * The attack sheets these attackers will draw that are not decoded yet (#1312). Empty when sprites are off, when every
+ * sheet is already cached, or when the browser cannot decode ahead (`HTMLImageElement.decode`), so playback then starts
+ * at once as before.
+ */
+export function pendingAttackSheets(attackers: UnitAnimAttacker[], mode: UnitSpriteMode = unitSpriteMode()): string[] {
+  if (mode === 'off' || typeof Image === 'undefined' || typeof Image.prototype.decode !== 'function') return [];
+  const out = new Set<string>();
+  for (const a of attackers) {
+    const cm = unitAnimMeta(a.kind, a.faction, mode, a.barbarian)?.cycles.attack;
+    // A ranged-only sheet (Keshig's bow) never plays in a melee charge, so a charge must not fetch it.
+    if (!cm || (cm.attackKind && cm.attackKind !== a.attackKind)) continue;
+    const key = `${mode}|${cm.sheet}`;
+    if (!sheetUrlByKey.has(key) || sheetReady(sheetImages.get(key))) continue;
+    out.add(cm.sheet);
+  }
+  return [...out];
+}
+
+/**
+ * Fetch and decode sheets before playback first needs them. Resolves when every sheet is decoded or has failed (a
+ * failed sheet draws the static miniature), or after `timeoutMs`, so a slow fetch never holds the turn.
+ */
+export function prepareUnitAnimSheets(sheets: string[], mode: UnitSpriteMode, timeoutMs: number): Promise<void> {
+  if (mode === 'off' || !sheets.length) return Promise.resolve();
+  const decoded = sheets.map((sheet) => {
+    loadSheet(mode, sheet);
+    const img = sheetImages.get(`${mode}|${sheet}`);
+    return img ? img.decode().catch(() => undefined) : undefined;
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+  return Promise.race([Promise.all(decoded).then(() => undefined), timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Compute the `(col, row)` indices for a cycle at `elapsedMs`, or null if the cycle is absent. */
@@ -158,14 +213,6 @@ export function selectAnimCell(
     ? ((raw % meta.frames) + meta.frames) % meta.frames
     : Math.max(0, Math.min(meta.frames - 1, raw));
   return { col, row };
-}
-
-/** Total duration of one full pass of a cycle in ms. */
-export function cycleDurationMs(meta: UnitAnimMeta, cycle: UnitAnimCycle, facing: UnitAnimFacing): number {
-  const cm = meta.cycles[cycle];
-  if (!cm || meta.frames <= 0) return 0;
-  const fps = cm.fps[facing] ?? cm.fps.se ?? 8;
-  return (meta.frames / Math.max(1, fps)) * 1000;
 }
 
 /**
@@ -194,9 +241,10 @@ export function unitAnimFrame(
   faction: Faction | undefined,
   state: UnitAnimState,
   mode: UnitSpriteMode = unitSpriteMode(),
+  barbarian = false,
 ): UnitAnimFrame | null {
   if (mode === 'off') return null;
-  const meta = unitAnimMeta(kind, faction, mode);
+  const meta = unitAnimMeta(kind, faction, mode, barbarian);
   if (!meta) return null;
   const cm = meta.cycles[state.cycle];
   if (!cm) return null;
@@ -240,7 +288,7 @@ export function unitAnimStats(): {
   let decodedBytes = 0;
   const loadedSheets: string[] = [];
   for (const [key, img] of sheetImages.entries()) {
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (sheetReady(img)) {
       sheetsLoaded++;
       decodedBytes += img.naturalWidth * img.naturalHeight * 4;
       loadedSheets.push(key);

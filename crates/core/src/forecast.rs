@@ -33,7 +33,7 @@ pub struct PendingPromotion {
 }
 
 /// Apply valid queued `Order::PromoteUnit` choices onto `view.me`'s own units in `view`
-/// (adding the perk, +`PROMOTION_HEAL_HP` capped at `UNIT_HP`, and any movement bonus).
+/// (adding the perk and any movement bonus; promotion healing already applies on level-up).
 pub fn project_promotions_on_view(view: &mut PlayerView, pending: &[PendingPromotion]) {
     let mut seen = std::collections::BTreeSet::new();
     for p in pending {
@@ -54,7 +54,6 @@ pub fn project_promotions_on_view(view: &mut PlayerView, pending: &[PendingPromo
             continue;
         }
         u.promotions.push(p.perk);
-        u.hp = (u.hp + crate::rules::promotion::PROMOTION_HEAL_HP).min(data::UNIT_HP);
         let move_delta = crate::rules::promotion::movement_bonus(&[p.perk]);
         u.max_moves += move_delta;
         u.moves_left += move_delta;
@@ -240,6 +239,14 @@ pub fn forecast_city_strike(
             phalanx_neighbour(view, unit),
         );
     }
+    combat::add_cossack_homeland_bonus_rules(
+        &mut attacker_defense,
+        view.rule_experiments.faction_rules_off,
+        view.faction_of(unit.owner),
+        view.made_by(unit),
+        unit.kind,
+        view_in_or_adjacent_own_territory(view, unit.owner, pos),
+    );
     crate::resources::add_unsupplied(
         &mut attacker_defense,
         view.made_by(unit),
@@ -268,6 +275,19 @@ fn phalanx_neighbour(view: &PlayerView, u: &crate::view::UnitView) -> bool {
                     && crate::data::is_hoplite_rules(off, view.made_by(o), o.kind)
             })
         })
+}
+
+/// Whether `pos` is in `owner`'s territory or adjacent to a tile owned by `owner` in the view.
+pub(crate) fn view_in_or_adjacent_own_territory(
+    view: &PlayerView,
+    owner: PlayerId,
+    pos: Hex,
+) -> bool {
+    view.tile(pos).is_some_and(|t| t.owner == Some(owner))
+        || pos
+            .neighbors()
+            .into_iter()
+            .any(|h| view.tile(h).is_some_and(|t| t.owner == Some(owner)))
 }
 
 /// Whether a known city fires in the ranged phase: it has Walls (any tier) and HP left
@@ -314,6 +334,7 @@ pub fn city_attack_target(view: &PlayerView, target: Hex) -> Option<combat::City
 /// Who defends the target hex, as the viewer knows it.
 enum Defender {
     Unit {
+        owner: PlayerId,
         faction: Faction,
         made_by: Faction,
         kind: UnitKind,
@@ -429,6 +450,7 @@ pub fn forecast_air_strike(
         xp: None,
         xp_next: None,
         promotions: Vec::new(),
+        name: None,
         promotion_choices: None,
         occupation_lock: None,
         upgrade_cost: None,
@@ -634,6 +656,7 @@ pub fn forecast_attack_mode(
     };
     let defender = match (enemy_unit.filter(|_| unit_defends), city) {
         (Some(u), _) => Defender::Unit {
+            owner: u.owner,
             faction: view.faction_of(u.owner),
             made_by: view.made_by(u),
             kind: u.kind,
@@ -682,6 +705,18 @@ pub fn forecast_attack_mode(
         matches!(defender, Defender::City { .. }),
         target_wounded,
     );
+    let attacker_terrain = view
+        .tile(att.pos)
+        .and_then(|t| t.terrain)
+        .unwrap_or(Terrain::Grassland);
+    combat::add_warakaq_hills_bonus_rules(
+        &mut attacker_strength,
+        view.rule_experiments.faction_rules_off,
+        view.made_by(&att),
+        att.kind,
+        ranged,
+        attacker_terrain,
+    );
     if !ranged {
         combat::add_river_crossing_penalty_rules(
             &mut attacker_strength,
@@ -715,7 +750,15 @@ pub fn forecast_attack_mode(
         expected_damage: 0,
         break_chance: 0,
     });
-    if let Defender::Unit { kind, .. } = defender {
+    combat::add_cossack_homeland_bonus_rules(
+        &mut attacker_strength,
+        view.rule_experiments.faction_rules_off,
+        view.faction_of(att.owner),
+        view.made_by(&att),
+        att.kind,
+        view_in_or_adjacent_own_territory(view, att.owner, att.pos),
+    );
+    if let Defender::Unit { owner, kind, .. } = defender {
         combat::add_fight_class_bonus_rules(
             &mut attacker_strength,
             view.rule_experiments.faction_rules_off,
@@ -724,6 +767,15 @@ pub fn forecast_attack_mode(
             kind,
             true,
             ranged,
+        );
+        combat::add_rome_barbarian_bonus_rules(
+            &mut attacker_strength,
+            view.rule_experiments.faction_rules_off,
+            view.faction_of(att.owner),
+            view.made_by(&att),
+            att.kind,
+            ranged,
+            owner.is_barbarian(),
         );
     }
     let (mut defender_strength, defender_hp) = match defender {
@@ -734,6 +786,7 @@ pub fn forecast_attack_mode(
             hp,
             fortify,
             level,
+            ..
         } => {
             // A visible unit stands on an explored tile; unknown terrain gives no bonus.
             let terrain = view
@@ -768,6 +821,14 @@ pub fn forecast_attack_mode(
                     kind,
                     phalanx_neighbour(view, u),
                 );
+                combat::add_cossack_homeland_bonus_rules(
+                    &mut strength,
+                    view.rule_experiments.faction_rules_off,
+                    faction,
+                    made_by,
+                    kind,
+                    view_in_or_adjacent_own_territory(view, u.owner, target),
+                );
                 crate::resources::add_unsupplied(&mut strength, made_by, kind, false, u.unsupplied);
             }
             (strength, hp)
@@ -794,7 +855,13 @@ pub fn forecast_attack_mode(
         ),
     };
 
-    if let Defender::Unit { made_by, kind, .. } = defender {
+    if let Defender::Unit {
+        faction,
+        made_by,
+        kind,
+        ..
+    } = defender
+    {
         combat::add_fight_class_bonus_rules(
             &mut defender_strength,
             view.rule_experiments.faction_rules_off,
@@ -803,6 +870,15 @@ pub fn forecast_attack_mode(
             att.kind,
             false,
             ranged,
+        );
+        combat::add_rome_barbarian_bonus_rules(
+            &mut defender_strength,
+            view.rule_experiments.faction_rules_off,
+            faction,
+            made_by,
+            kind,
+            false,
+            att.owner.is_barbarian(),
         );
     }
     let city_hp_percent = (matches!(defender, Defender::City { .. })

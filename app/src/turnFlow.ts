@@ -17,7 +17,7 @@ import { tombOnAfterOrders } from './goalCities';
 import { coloniaSiteKnown } from './settlement';
 
 export type DecisionTarget = { kind: 'unit' | 'city' | 'siege' | 'promotion'; id: number } | { kind: 'air'; id: number; city?: number } | { kind: 'research' } | { kind: 'freeTechs' } | { kind: 'diplomacy'; id: number; team: number }
-  | { kind: 'goal'; action: 'Swarm' | 'Sakoku' | 'Broadcast' | 'CallTheWild' | 'Retire' | 'Colonia'; title: string; line: string; act?: string }
+  | { kind: 'goal'; action: 'Swarm' | 'Sakoku' | 'Broadcast' | 'CallTheWild' | 'Retire' | 'Colonia' | 'ScorchedEarth'; title: string; line: string; act?: string }
   | { kind: 'treasury'; target: { kind: 'unit' | 'city'; id: number } | null };
 /** `issue`: why the unit's queued order fails; `fix`: that as one sentence naming the unit. */
 /** `healed`: a unit whose Heal order ended at full health in the turn that just resolved. */
@@ -43,14 +43,14 @@ function cityDecisionLabel(view: PlayerView, city: CityView, orders: Order[]): s
 
 /**
  * Next turn's treasury goes negative and core will disband a unit (rules unchanged). The forecast
- * ignores this turn's orders, so a pending disband, or a production change away from the unit a
- * city is completing, counts as dealing with it.
+ * ignores this turn's orders, so a pending map-unit disband, or a production change away from the
+ * unit a city is completing, counts as dealing with it. Aircraft do not cost upkeep.
  */
 function treasuryDecision(view: PlayerView, orders: Order[]): PendingDecision | null {
   const forecast = view.economy.bankruptcy;
   const disband = forecast?.disband;
   if (!forecast || forecast.gold.total >= 0 || !disband) return null;
-  if (orders.some((o) => o.type === 'DisbandUnit')) return null;
+  if (orders.some((o) => o.type === 'DisbandUnit' && view.units.some((u) => u.id === o.unit && u.owner === view.me))) return null;
   const city = disband.city !== null ? view.cities.find((c) => c.id === disband.city) : undefined;
   if (city?.detail) {
     const next = productionQueue(orders, city.id, city.detail.producing, city.detail.production_queue)[0] ?? null;

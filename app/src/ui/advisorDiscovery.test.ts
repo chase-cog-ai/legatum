@@ -247,6 +247,56 @@ describe('feature discovery', () => {
     } finally { useAdvisor.setState(old, true); }
   });
 
+  it('omits Gold trading copy in Diplomacy and Deals discovery lessons for moneyless Inca', async () => {
+    const { ctx, view } = await fixture();
+    view.players = view.players.map((p) => (p.id === view.me ? { ...p, faction: 'Inca' } : p));
+    view.diplomacy.deals = true;
+    view.diplomacy.met = [1];
+    view.diplomacy.actions = [
+      { order: { type: 'ProposeTreaty', to: 1, kind: 'OpenBorders' }, effective_turn: view.turn + 1, cost: 0, blocked_reason: null },
+    ];
+    const baseCtx = { ...ctx, selection: null, canSuggestDeal: true };
+    const dip = discoverySuggestion(baseCtx, [...seen, 'cityAutomation'], [], {})!;
+    expect(dip.id).toBe('diplomacy');
+    expect(dip.why).not.toContain('Gold');
+    const deals = discoverySuggestion(baseCtx, [...seen, 'cityAutomation', 'diplomacy'], [], {})!;
+    expect(deals.id).toBe('deals');
+    expect(deals.why).not.toContain('Gold');
+
+    // A Gold-using viewer facing a mixed rival team containing a living Inca player also cannot trade Gold.
+    const mixed = await fixture();
+    const rivalBase = mixed.view.players.find((p) => p.team === 1)!;
+    mixed.view.players = [
+      ...mixed.view.players.map((p) => (p.id === mixed.view.me ? { ...p, faction: 'Rome' as const } : { ...p, faction: 'Egypt' as const, team: 1 })),
+      { ...rivalBase, id: 99, name: 'Inca Ally', faction: 'Inca' as const, team: 1, alive: true, is_human: false },
+    ];
+    mixed.view.diplomacy.deals = true;
+    mixed.view.diplomacy.met = [1];
+    mixed.view.diplomacy.actions = [
+      { order: { type: 'ProposeTreaty', to: 1, kind: 'OpenBorders' }, effective_turn: mixed.view.turn + 1, cost: 0, blocked_reason: null },
+    ];
+    const mixedDip = discoverySuggestion({ ...mixed.ctx, selection: null, canSuggestDeal: true }, [...seen, 'cityAutomation'], [], {})!;
+    expect(mixedDip.id).toBe('diplomacy');
+    expect(mixedDip.why).not.toContain('Gold');
+    const mixedDeals = discoverySuggestion({ ...mixed.ctx, selection: null, canSuggestDeal: true }, [...seen, 'cityAutomation', 'diplomacy'], [], {})!;
+    expect(mixedDeals.id).toBe('deals');
+    expect(mixedDeals.why).not.toContain('Gold');
+
+    // Modernize discovery says "for free" rather than "for 0 Gold" for moneyless Inca.
+    const mod = await fixture();
+    mod.view.players = mod.view.players.map((p) => (p.id === mod.view.me ? { ...p, faction: 'Inca' as const } : p));
+    mod.scout.kind = 'Spearman';
+    mod.scout.pos = mod.city.pos;
+    mod.scout.upgrade_to = 'Pikeman';
+    mod.scout.upgrade_cost = 0;
+    mod.scout.upgrade_breakdown = null;
+    mod.view.research.known.push('Feudalism');
+    const modTip = discoverySuggestion({ ...mod.ctx, selection: { kind: 'unit', id: mod.scout.id } }, [...seen, 'cityAutomation', 'diplomacy', 'deals', 'autoExplore'], [], {})!;
+    expect(modTip.id).toBe('modernize');
+    expect(modTip.why).toContain('for free');
+    expect(modTip.why).not.toContain('0 Gold');
+  });
+
   it('teaches pillaging when an eligible unit stands on an enemy improvement, respects learning/priority, and explains Pillage and Repair', async () => {
     const { advisorWhy } = await import('./advisorModel');
     const { ctx, view, city, scout } = await fixture();
@@ -899,7 +949,6 @@ describe('feature discovery', () => {
     const unselected = discoverySuggestion(ctx, seen, [], {});
     expect(unselected?.id).toBe('promotion');
     expect(unselected?.current).toBe(0);
-    expect(unselected?.why).toContain('20 health');
     expect(unselected?.why).toContain('free action');
     expect(unselected?.steps[0].target).toEqual({ kind: 'tile', hex: unit.pos });
     expect(unselected?.steps[1].target).toEqual({ kind: 'control', name: 'promote' });
@@ -923,6 +972,70 @@ describe('feature discovery', () => {
     // Without promotion_choices, the lesson does not fire.
     unit.promotion_choices = null;
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('promotion');
+  });
+
+  it('teaches veteran renaming when an eligible own level-3+ unit is selected, and suppresses once used, ordered, seen or skipped', async () => {
+    const { ctx, scout } = await fixture();
+    const unit = scout;
+    unit.kind = 'Spearman';
+    unit.military = true;
+    unit.level = 3;
+    unit.name = '1st Legio';
+
+    // Unselected: does not nag while nothing is selected.
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('renameVeteran');
+
+    // Selected own level-3+ military unit: targets the inline rename control.
+    const selectedCtx = { ...ctx, selection: { kind: 'unit' as const, id: unit.id } };
+    const tip = discoverySuggestion(selectedCtx, seen, [], {});
+    expect(tip?.id).toBe('renameVeteran');
+    expect(tip?.current).toBe(0);
+    expect(tip?.why).toContain('optional');
+    expect(tip?.why).toContain('free');
+    expect(tip?.steps[0].target).toEqual({ kind: 'control', name: 'renameVeteran' });
+
+    // Queuing RenameUnit counts as using the feature and suppresses the lesson.
+    expect(discoveriesUsed([{ type: 'RenameUnit', unit: unit.id, name: 'Iron Guard' }])).toContain('renameVeteran');
+    expect(discoverySuggestion({ ...selectedCtx, orders: [{ type: 'RenameUnit', unit: unit.id, name: 'Iron Guard' }] }, seen, [], {})?.id).not.toBe('renameVeteran');
+
+    // Seen or skipped suppresses the lesson.
+    expect(discoverySuggestion(selectedCtx, [...seen, 'renameVeteran'], [], {})?.id).not.toBe('renameVeteran');
+    expect(discoverySuggestion(selectedCtx, seen, ['renameVeteran'], {})?.id).not.toBe('renameVeteran');
+
+    // Unnamed level-3 veteran (e.g. before choosing its 3rd specialization): says "Name unit" and explains the default name.
+    unit.name = null;
+    unit.promotions = ['Bulwark', 'HoldTheLine'];
+    const unnamedTip = discoverySuggestion(selectedCtx, seen, [], {});
+    expect(unnamedTip?.id).toBe('renameVeteran');
+    expect(unnamedTip?.why).toContain('third specialization');
+    expect(unnamedTip?.steps[0].instruction).toContain('Name unit');
+    expect(unnamedTip?.steps[0].target).toEqual({ kind: 'control', name: 'renameVeteran' });
+
+    // Below level 3, the lesson does not fire.
+    unit.level = 2;
+    unit.name = null;
+    expect(discoverySuggestion(selectedCtx, seen, [], {})?.id).not.toBe('renameVeteran');
+  });
+
+  it('waits for the opening Scout’s own move before offering the river lesson', async () => {
+    const { ctx, view, scout } = await fixture();
+    view.turn = 1;
+    scout.military = true;
+    const at = tileIndex(scout.pos, view.width, view.height);
+    view.tiles[at] = { ...view.tiles[at], explored: true, terrain: 'Plains', river: 1, landmark: null };
+    ctx.selection = { kind: 'unit', id: scout.id };
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('rivers');
+    ctx.orders = [{ type: 'SkipUnit', unit: scout.id }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('rivers');
+    const to = neighbors(scout.pos)[0];
+    ctx.orders = [{ type: 'MoveUnit', unit: scout.id + 1, to }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('rivers');
+    ctx.orders = [{ type: 'MoveUnit', unit: scout.id, to }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('rivers');
+    expect(advisorSuggestion({ ...ctx, errors: [{ index: 0, message: 'The move is blocked.' }] }, seen, [])?.id).not.toBe('rivers');
+    ctx.orders = [];
+    view.turn = 2;
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('rivers');
   });
 
   it('teaches river Food, crossing cost, road bridges and melee penalty for a Settler near a river or a military unit on one', async () => {

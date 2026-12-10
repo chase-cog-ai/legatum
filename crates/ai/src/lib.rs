@@ -32,7 +32,6 @@ mod exploration;
 mod funding;
 mod goal_actions;
 mod goal_cities;
-mod goal_colonia;
 mod goal_forge_heir;
 mod goal_hall;
 mod goal_sakoku;
@@ -63,10 +62,8 @@ mod focus;
 mod hard_defense;
 pub mod hard_v2;
 pub mod hold;
-mod hollow_march;
 mod investment;
 mod knobs;
-pub mod learned_macro;
 mod military;
 mod modernization;
 mod movement;
@@ -82,7 +79,6 @@ mod proxy_playbook;
 mod proxy_v4;
 mod proxy_v5;
 mod purchase_defense;
-pub use purchase_defense::city_siege_times;
 mod random;
 mod raze;
 mod research;
@@ -103,7 +99,6 @@ mod tactics;
 pub mod threat;
 pub mod training;
 pub mod tuned_openings;
-pub mod value_net;
 mod victory;
 mod war_diagnosis;
 pub mod why;
@@ -300,16 +295,25 @@ pub trait Brain: Send {
         }
     }
 
+    /// Decision parameters and Hard-mode flag for goal actions in the shared `Brain::orders`
+    /// pipeline. Defaults to shared non-Hard defaults; wrapper brains override only where
+    /// difficulty-scoped goal actions are enabled.
+    fn goal_action_context(&self) -> (DecisionParams, bool) {
+        (DecisionParams::default(), false)
+    }
+
     /// Every brain sees only production it has strategic supply for and never starts more
     /// supply users than are spare, so its orders stay valid.
     fn orders(&mut self, view: &PlayerView) -> Vec<Order> {
         let view = supply::affordable(view);
         let mut orders = self.plan(&view);
-        goal_actions::with_goal_actions(
+        let (decisions, hard) = self.goal_action_context();
+        goal_actions::with_goal_actions_for_difficulty(
             &view,
             &mut orders,
-            DecisionParams::default().goal_open_end > 0,
-            &DecisionParams::default(),
+            decisions.goal_open_end > 0,
+            &decisions,
+            hard,
         );
         self.add_air_orders(&view, &mut orders);
         let mut orders = supply::within_budget(&view, orders);

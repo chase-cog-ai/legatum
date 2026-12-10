@@ -71,8 +71,8 @@ pub(crate) fn project_unit_orders_before_cities(
     let mut promoted = BTreeSet::new();
     let mut promoted_state: Option<GameState> = None;
     // Veteran promotions are free actions that resolve first in `apply_unit_orders`; validate
-    // and project them before other unit orders so e.g. `SleepUnit { until_healed: true }` sees
-    // the post-promotion HP and perks.
+    // and project them before other unit orders so e.g. `SleepUnit { until_healed: true }` and
+    // movement checks see the post-promotion perks (promotion healing already applied on level-up).
     for (index, order) in orders.iter().enumerate() {
         let Order::PromoteUnit { unit, perk } = order else {
             continue;
@@ -88,11 +88,24 @@ pub(crate) fn project_unit_orders_before_cities(
             let proj = promoted_state.get_or_insert_with(|| state.clone());
             if let Some(u) = proj.units.get_mut(unit) {
                 u.promotions.push(*perk);
-                u.hp = (u.hp + promotion::PROMOTION_HEAL_HP).min(data::UNIT_HP);
             }
         }
     }
     let unit_state = promoted_state.as_ref().unwrap_or(state);
+    let mut renamed = BTreeSet::new();
+    for (index, order) in orders.iter().enumerate() {
+        let Order::RenameUnit { unit, name } = order else {
+            continue;
+        };
+        if let Err(message) = promotion::check_rename(unit_state, player, *unit, name) {
+            errors.push(OrderError { index, message });
+        } else if !renamed.insert(*unit) {
+            errors.push(OrderError {
+                index,
+                message: format!("Unit {} already has a rename order this turn", unit.0),
+            });
+        }
+    }
     let mut acted = BTreeSet::new();
     let start_gold = unit_state.player(player).gold;
     let mut vision = None;
@@ -137,6 +150,11 @@ pub(crate) fn project_unit_orders_before_cities(
     }
     for (index, order) in orders.iter().enumerate() {
         if units::order_unit(order).is_none() {
+            if let Some(plane) = air::mission_plane(order)
+                && air::own_plane(unit_state, player, plane).is_ok()
+            {
+                acted.insert(plane);
+            }
             continue;
         }
         let result = units::validate_unit_order(
@@ -250,7 +268,7 @@ pub(crate) fn project_unit_orders_before_cities(
             }
         }
         for unit in disbanded {
-            after.units.remove(&unit);
+            units::remove_disbanded(&mut after, unit);
         }
         Some(after)
     };

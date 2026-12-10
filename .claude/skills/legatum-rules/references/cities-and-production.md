@@ -29,7 +29,7 @@ The Settle lens, settler preview, Found City blocker and AI site scoring use the
 
 **City building automation (2026-11-27).** **Automate** (`I`) toggles economic delegation for a city; Cities applies the same toggle to selected cities in bulk. There is no focus dropdown or Shift+I focus cycle. Existing saved non-null focuses are read as active economic automation by the client and WASM planner; their enum values remain readable for older saves (`app/src/automation.ts::cityAutomationFocus`, `wasm/src/lib.rs::city_automation_orders_json`).
 
-At Ready the client supplies its own fogged view. The economic chooser considers buildings and tile improvements, favoring Gold, then Science and Production, with growth where it helps the city develop. It never trains units, places World Wonders or spends Gold. Wonder placement remains a manual strategic choice. The Hard AI's empire planner is separate. A Gold project is the income fallback when further investments are not worthwhile. Manual build queues take precedence; a new choice queues behind a build finishing this turn. Automation never replaces an unfinished manual build.
+At Ready the client supplies its own fogged view. The economic chooser considers buildings and tile improvements, favoring Gold, then Science and Production, with growth where it helps the city develop. It never trains units, places World Wonders or spends Gold. Wonder placement remains a manual strategic choice. The Hard AI's empire planner is separate. A Gold project is the income fallback when further investments are not worthwhile; an empire without one (Inca's Mit'a) falls back to the remaining project worth most under the chooser's weights (Food for Mit'a cities, which value surplus Food), so a delegated city never stalls (`economic_automation::choose`). Manual build queues take precedence; a new choice queues behind a build finishing this turn. Automation never replaces an unfinished manual build.
 
 `Order::SetCityAutomation` stores the setting and optional chosen item. A pick outside the map is refused. This setting is separate from automatic tile-claim priorities.
 
@@ -70,7 +70,11 @@ claude/production-banking). `City.production_stored` is the active unit's or bui
 progress. Switching away banks it in `City.production_banked` (one entry per item); the newly
 chosen item starts from its own bank (0 if none), and switching back resumes it. A banked
 Settler's progress goes to the next Settler that city builds. You can't move progress from one
-item to another (`state.rs::City::switch_production`, `production_for`; used by
+item to another, with one exception (rules 130): switching the active unit to a newer form of it
+along its upgrade line (`data::is_newer_form`, any number of steps over `upgrade_choices`, so
+Tank -> Main Battle Tank, Biplane -> Bomber or Jet Fighter) carries the progress over instead of
+banking it with the old form (`City::carries_to`). Another line, or an older form, banks as
+usual (`state.rs::City::switch_production`, `production_for`; used by
 `rules/cities.rs::apply_order`, `advance_queue`, `defer_blocked_head`, `produce`).
 - **Unassigned Production** (overflow from a completion, idle banking up to the idle cap,
   Production held while a queue waits) sits in `production_stored` while no unit or building
@@ -78,7 +82,8 @@ item to another (`state.rs::City::switch_production`, `production_for`; used by
   **overflow still carries into the next build** (at most one completion per city per turn).
   Germany projects never hold or bank progress.
 - **Buying** never adds progress (purchases are separate full-price copies, since dd1fc7ea; the
-  old `City.bought` record is always empty, so there is no gold-bought progress to forfeit).
+  current purchase path does not create a `City.bought` record). Older saves can contain one.
+  An upgrade switch forfeits that purchased share, and its forecast excludes the same amount.
   Buying a building that already has progress keeps it like overflow: if it was the active
   build, its progress joins the next queued item; if it was banked, the bank joins the current
   build (`rules/cities.rs::apply_order`, BuyItem).
@@ -86,7 +91,7 @@ item to another (`state.rs::City::switch_production`, `production_for`; used by
   standing (or a higher tier of its family), or a world wonder once the empire has completed its
   one (`rules/cities.rs::bank_is_stale`, `prune_stale_banks`). Units never become obsolete
   here (`production_blocker` checks only tech and the Settler's population), so a unit's bank
-  never goes stale and nothing needs to carry to an upgrade.
+  never goes stale and remains with that unit.
 - **A lost world wonder race** stops the city for a choice (§World wonder race); its queue waits
   one production phase, then resumes.
 - **The active build becoming impossible** (a Settler's city fell to pop 1, a world wonder lost
@@ -156,14 +161,14 @@ orders as any item; the picker names it "Mine, Iron · 2 tiles NE").
     - **Aquaculture** on Coast: `+1 Food`, unlocked by `GreenRevolution`, flat cost `40` Prod, un-pillageable (no naval units).
     - Desert, Tundra, Ocean, and Mountains remain un-improvable without a resource.
     - **Hidden-resource reveal & ownership rule** (`Tile::terrain_improvement: Option<ImprovementKind>`, `improvements::has_resource_improvement`, `complete_kind`): when a non-resource terrain improvement is built, `Tile::terrain_improvement` records its kind (resource improvements leave it `None`). If a hidden strategic resource is later revealed beneath it or ownership changes (capture, `buy_city`, or release-then-claim), a matching kind carries over seamlessly (bare-Hill Mine → Iron Mine or Coal Mine), while a mismatched terrain improvement (Grassland/Plains Farm on Oil or Niter, Forest Lumber Mill on Coal, bare-Hill Mine on Silicon) stays active and keeps paying its terrain yield without granting free resource yields or improved supply until the owning city builds the resource improvement over it (which clears `terrain_improvement`).
-  - **Flat costs (no anti-spam scaling):** Farm, Pasture, Quarry and Fishing Boats `30` Production; Mine, Lumber Mill, Aquaculture, Saltpetre Works, Oil Well and Quartz Mine `40` Production (`base_cost`); standard Sparta non-military `+50%` and Gold buy ratio (`200%` / `175%`) apply; one purchase per city per turn.
+  - **Flat costs (no anti-spam scaling):** Farm, Pasture, Quarry and Fishing Boats `30` Production; Mine, Lumber Mill, Aquaculture, Saltpetre Works, Oil Well and Quartz Mine `40` Production (`base_cost`); standard Sparta non-military `+50%` and Gold buy ratio (`200%` / `175%`; a tenth less with Banking, `economy::buy_percent`) apply; one purchase per city per turn.
 - **Eligibility** (`improvements::blocker`, shared by validation, the picker, the AI and queue upkeep):
   the tile belongs to *this* city and lies within `CITY_WORK_RADIUS` (tiles claimed beyond it only block
   rivals, and the city centre can't be targeted), has no wonder, is not already improved (unless pillaged or holding a mismatched terrain improvement under a newly revealed resource), and either holds a known resource matching the improvement or eligible non-resource terrain with its `terrain_unlock_tech` researched. An item whose tile stops
   qualifying ("can no longer produce…") stops like any impossible build, and its progress stays banked.
 - **Upgrades are automatic for resource improvements** (no re-building): the owner's technology decides the form
   (`upgrade_tech`): Crop Rotation turns resource Farms into Irrigated Farms and Pastures into Ranches (+1 Food);
-  Masonry turns Quarries into Deep Quarries (+1 Production); Green Revolution turns Fishing Boats into Aquaculture (+1 Food); Iron Working turns resource Mines, Saltpetre Works and Quartz Mines into their Deep forms (`upgrade_tech`); Combustion upgrades the Oil Well (+1 Gold); Steam Power (rules 104; Railways before) adds +1 Production to resource Mines (`railways_boosts_resource`). Non-resource terrain improvements (bare Farm, bare-Hill Mine, Lumber Mill, Aquaculture) stay at +1 with no auto-upgrade (`terrain_upgrade_yields = ZERO`). The tech cards list these as effect lines.
+  Masonry turns Quarries into Deep Quarries (+1 Production); Green Revolution turns Fishing Boats into Aquaculture (+1 Food); Iron Working turns resource Mines, Saltpetre Works and Quartz Mines into their Deep forms (`upgrade_tech`); Combustion upgrades the Oil Well (+1 Gold); Steam Power (rules 104; Railways before) adds +1 Production to resource Mines and Quartz Mines, and Horsemanship (rules 120) adds +1 Production to Pastures and Ranches; `improvements::production_bonus_tech` names the technology per resource (`railways_boosts_resource` is the Steam Power test). Non-resource terrain improvements (bare Farm, bare-Hill Mine, Lumber Mill, Aquaculture) stay at +1 with no auto-upgrade (`terrain_upgrade_yields = ZERO`). The tech cards list these as effect lines.
 - **Population loss keeps the released tile's improvement** (`rules/cities.rs::settle_territory`; training a Settler can release an improved tile). Razing and founding a city on an improved centre clear it; capture and `buy_city` pass improved land to the new owner intact (with `Tile::terrain_improvement` preserving exact kind across all ownership transfers). **Supply:** owning a known deposit is enough to supply 2; a matching resource improvement (`has_resource_improvement`) on Iron or
   Coal adds +1 supply (+2 for Germany) as well as the tile's yield.
 - **Territory interaction:** claim scoring and release keep valuing a known resource at its improved

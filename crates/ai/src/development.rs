@@ -100,6 +100,34 @@ impl Planner<'_> {
                 + (early_surplus - data::CITY_MIN_PRODUCTION).max(0) * 20
                 + ring_food * self.decisions.site_terrain_weight / 2;
         }
+        if self.faction == legatum_core::Faction::Inca && self.view().rule_experiments.inca_mita() {
+            // Inca uses no Gold and gains +25% Production, while needing Food for army upkeep and
+            // Imperial Granaries (+50 net Food). Score ring-one Food + boosted Production, 0 Gold.
+            workers.sort_by_key(|(h, y)| {
+                (
+                    std::cmp::Reverse(y.food * 4 + y.production * 5),
+                    std::cmp::Reverse(y.food),
+                    *h,
+                )
+            });
+            let yields = workers.iter().take(2).fold(
+                data::CITY_CENTER_YIELDS + data::terrain_yields(self.faction, center),
+                |sum, (_, y)| sum + *y,
+            );
+            let prod =
+                yields.production + yields.production * data::INCA_MITA_PRODUCTION_PERCENT / 100;
+            let ring_val: i32 = if self.decisions.site_terrain_weight > 0 {
+                workers
+                    .iter()
+                    .map(|(_, y)| y.food + y.production * 125 / 100)
+                    .sum::<i32>()
+            } else {
+                0
+            };
+            return 100
+                + (prod - data::CITY_MIN_PRODUCTION).max(0) * 20
+                + ring_val * self.decisions.site_terrain_weight / 2;
+        }
         workers.sort_by_key(|(h, y)| {
             (
                 std::cmp::Reverse(economy::tile_score(*y, CityFocus::Balanced)),
@@ -120,6 +148,32 @@ impl Planner<'_> {
         100 + (yields.production - data::CITY_MIN_PRODUCTION).max(0) * 20
             + (yields.food - 4).clamp(-2, 4) * 5
             + ring_production * self.decisions.site_terrain_weight
+    }
+
+    /// Value-based corruption discount for Hard India settlement sites, shared by
+    /// Settler production scoring (`production.rs`) and Settler destination selection
+    /// (`civilians.rs`). Core's `settlement.rs` applies linear corruption once; Hard India
+    /// applies an extra `(100 - loss) / 100` factor to price the compounded delay on
+    /// Revenue Offices, Walls, and empire upkeep without imposing a hard distance cutoff.
+    pub(crate) fn india_site_value(&self, pos: Hex, raw_score: i32) -> i32 {
+        if self.faction != legatum_core::Faction::India
+            || self.difficulty != AiDifficulty::Hard
+            || self
+                .view()
+                .rule_experiments
+                .rule_off(legatum_core::experiments::FactionRule::IndiaCorruption)
+        {
+            return raw_score;
+        }
+        let Some(cap) = self.ctx.own_cities.iter().find(|c| c.is_capital) else {
+            return raw_score;
+        };
+        let beyond = (cap.pos.distance(pos) - data::INDIA_CAPITAL_RADIUS).max(0);
+        if beyond == 0 {
+            return raw_score;
+        }
+        let loss = data::india_distance_loss_percent(beyond);
+        raw_score * (100 - loss) / 100
     }
 
     /// Do not consume every small income payment finishing buildings while a frontier
@@ -556,5 +610,53 @@ mod tests {
             grass_score > hills_score,
             "Egypt should prefer Grassland ({grass_score}) over Hills ({hills_score})"
         );
+    }
+
+    #[test]
+    fn india_site_value_discounts_corruption_smoothly_without_hard_radius_wall() {
+        use crate::scripted::Planner;
+        let cap = off(4, 4);
+        let near = off(8, 4); // distance 4 (within INDIA_CAPITAL_RADIUS)
+        let far = off(13, 4); // distance 9 (5 beyond radius 4 => 50% corruption)
+        let v = ViewBuilder::new(24, 16)
+            .faction(Faction::India)
+            .city(1, ME, cap, 4)
+            .build();
+
+        let mut normal = Planner::new(
+            &v,
+            crate::Knobs::for_faction(Faction::India),
+            Faction::India,
+            1,
+        );
+        normal.difficulty = legatum_core::AiDifficulty::Normal;
+        assert_eq!(normal.india_site_value(far, 100), 100);
+
+        let mut hard = Planner::new(
+            &v,
+            crate::Knobs::for_faction(Faction::India),
+            Faction::India,
+            1,
+        );
+        hard.difficulty = legatum_core::AiDifficulty::Hard;
+        assert_eq!(hard.india_site_value(near, 100), 100);
+        // Smooth corruption discount (50% at dist 9): mediocre sites fall below the floor,
+        // while an exceptional site (120 -> 60) still clears settler_min_site_score (40).
+        assert_eq!(hard.india_site_value(far, 120), 60);
+        assert_eq!(hard.india_site_value(far, 50), 25);
+
+        let mut no_corrupt = v.clone();
+        no_corrupt
+            .rule_experiments
+            .faction_rules_off
+            .insert(legatum_core::experiments::FactionRule::IndiaCorruption);
+        let mut hard_no_corrupt = Planner::new(
+            &no_corrupt,
+            crate::Knobs::for_faction(Faction::India),
+            Faction::India,
+            1,
+        );
+        hard_no_corrupt.difficulty = legatum_core::AiDifficulty::Hard;
+        assert_eq!(hard_no_corrupt.india_site_value(far, 100), 100);
     }
 }

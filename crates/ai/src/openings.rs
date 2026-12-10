@@ -777,12 +777,7 @@ impl OpeningBrain {
         if self.observed_turn != Some(v.turn) {
             self.base.opponents.threats.runaway_read = self.base.decisions.runaway_read;
             self.base.opponents.threats.hollow_read = self.base.decisions.hollow_read;
-            self.base.opponents.threats.army_threat_weight = self.base.decisions.army_threat_weight;
-            self.base.opponents.threats.threat_horizon_turns =
-                self.base.decisions.threat_horizon_turns;
-            self.base
-                .opponents
-                .update_with_risk(v, self.base.decisions.assessment_interval > 0);
+            self.base.opponents.update(v);
             self.primitive_memory.observe(v);
             if self.policy.opening != Opening::Default {
                 self.observe(v);
@@ -925,6 +920,19 @@ impl OpeningBrain {
 }
 
 impl Brain for OpeningBrain {
+    fn goal_action_context(&self) -> (crate::DecisionParams, bool) {
+        if self.base.difficulty == legatum_core::AiDifficulty::Hard
+            && matches!(
+                self.base.faction,
+                legatum_core::Faction::Aztecs | legatum_core::Faction::Celts
+            )
+        {
+            (self.base.planner_decisions(), true)
+        } else {
+            (crate::DecisionParams::default(), false)
+        }
+    }
+
     fn add_air_orders(&self, view: &PlayerView, orders: &mut Vec<legatum_core::Order>) {
         if self.base.decisions.air_wrapper_orders > 0 {
             self.base.add_air_orders(view, orders);
@@ -1651,7 +1659,6 @@ impl Planner<'_> {
                 break;
             }
             if target == unit(UnitKind::Settler) && !self.opening_admits_settler()
-                || !crate::production::is_military_unit(target) && self.suppress_economic_buy()
                 || !self.opening_allows_optional_military(target)
                 || self
                     .orders

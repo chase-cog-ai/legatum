@@ -18,22 +18,9 @@ fn test_decisions() -> crate::DecisionParams {
         modernization_value: 0,
         modernization_upgrade: 0,
         modernization_return: 0,
-        peace_exposure_percent: 100,
-        threat_horizon_turns: 2,
-        assessment_interval: 1,
-        fog_escort_percent: 85,
-        army_threat_weight: 100,
-        field_strike: 100,
-        scout_threat: 100,
         // Existing fixtures predate the capitals victory; its tests turn the gene on.
         capitals: 0,
-        walled_defense_percent: 100,
-        intel_value: 100,
-        sentry_posts: 100,
-        counter_composition: 100,
         production_threat_agreement: 0,
-        era_transition_scoring: 1,
-        settlement_claim_timeline: 1,
         ..crate::DecisionParams::default()
     }
 }
@@ -525,6 +512,7 @@ impl ViewBuilder {
             xp: None,
             xp_next: None,
             promotions: Vec::new(),
+            name: None,
             promotion_choices: None,
             occupation_lock: None,
             upgrade_cost: None,
@@ -743,6 +731,7 @@ impl ViewBuilder {
                         resource_blocker: None,
                         upkeep: None,
                         improvement: None,
+                        consumes_population: false,
                     }
                 })
                 .collect(),
@@ -825,7 +814,32 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
         match o {
             Order::SetAutoFire { .. } => panic!("AI seats do not set human garrison automation"),
             Order::SetCityAutomation { .. } => panic!("AI seats do not delegate city production"),
-            Order::BuyTile { .. } => panic!("AI seats do not buy tiles"),
+            Order::BuyTile { city, tile } => {
+                let c = own_city(*city);
+                assert!(
+                    bought.insert(*city),
+                    "two purchases in {city:?} in one turn"
+                );
+                let d = c.detail.as_ref().expect("own city detail");
+                assert!(c.occupation_lock.is_none() && d.resistance <= 0);
+                let tv = view
+                    .tile(*tile)
+                    .unwrap_or_else(|| panic!("BuyTile outside map: {tile:?}"));
+                assert!(
+                    tv.explored && tv.owner.is_none(),
+                    "BuyTile target not explored+unowned: {tile:?}"
+                );
+                assert!(
+                    tile.distance(c.pos) <= legatum_core::data::CITY_WORK_RADIUS,
+                    "BuyTile outside work radius: {tile:?}"
+                );
+                assert!(
+                    tile.neighbors()
+                        .into_iter()
+                        .any(|n| d.territory.contains(&n)),
+                    "BuyTile not touching city territory: {tile:?}"
+                );
+            }
             // Buy a city (rules 85): only a purchase the view says is legal now.
             Order::BuyCity { city } => {
                 assert!(
@@ -938,6 +952,14 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
                     "promotion {perk:?} not available for {unit:?}"
                 );
                 assert!(acted.insert(*unit), "two unit orders for {unit:?}");
+            }
+            Order::RenameUnit { unit, .. } => {
+                let u = own_unit(*unit);
+                assert!(
+                    u.level >= 3,
+                    "rename not available for level {} {unit:?}",
+                    u.level
+                );
             }
             Order::Pillage { unit } => {
                 let u = own_unit(*unit);
@@ -1108,6 +1130,13 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
                             .is_some_and(|w| w.blocker.is_none()),
                         "the Wild called while unavailable"
                     ),
+                    Action::ScorchedEarth => assert!(
+                        view.actions
+                            .scorched_earth
+                            .as_ref()
+                            .is_some_and(|se| se.blocker.is_none()),
+                        "Scorched Earth enacted while unavailable"
+                    ),
                     Action::ChooseFreeTechs { techs } => {
                         assert!(
                             view.actions.free_techs.as_ref().is_some_and(
@@ -1129,18 +1158,4 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
         }
     }
     assert!(research <= 1, "more than one research order");
-}
-
-/// A state recorded before breakable Walls (rules 62) with the same siege pressure under them: a
-/// walled city's bar is set to half its HP (capped at the bar's size), since half-damage Walls
-/// in front of the full HP take as long to break as the old half-damage HP alone.
-#[cfg(test)]
-pub(crate) fn with_rules61_walls(mut state: legatum_core::GameState) -> legatum_core::GameState {
-    for c in state.cities.values_mut() {
-        let max = legatum_core::combat::walls_max_hp(c.wall_tier());
-        if max > 0 {
-            c.walls_damage = max - (c.hp / 2).min(max);
-        }
-    }
-    state
 }

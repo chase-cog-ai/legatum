@@ -775,6 +775,39 @@ it('draws one full unclipped settle frame when a unit glide finishes before resu
   expect(clipSpy).toHaveBeenCalledTimes(1);
 });
 
+it('keeps an empty settled viewport asleep instead of scheduling periodic sprite idle paints', () => {
+  const drawMock = vi.mocked(draw);
+  drawMock.mockReturnValue({ pending: false, labelRects: [], bannerRects: [], ambient: [], idle: false, spriteIdle: false } as never);
+  const start = performance.now() + 2000;
+  // Trigger one dirty paint so MapCanvas records idleInView=false and spriteIdleInView=false.
+  act(() => useGame.setState({ selection: null }));
+  frame(start);
+  drawMock.mockClear();
+
+  // Advancing past several idle intervals with no visible sprites, glints, hover, or selection does zero paints.
+  frame(start + 250);
+  frame(start + 500);
+  frame(start + 750);
+  expect(drawMock).not.toHaveBeenCalled();
+});
+
+it('wakes periodic unclipped sprite idle ticks when an idle-capable sprite is visible', () => {
+  const ctx = map.getContext('2d')!;
+  const clipSpy = vi.spyOn(ctx, 'clip');
+  const drawMock = vi.mocked(draw);
+  drawMock.mockReturnValue({ pending: false, labelRects: [], bannerRects: [], ambient: [], idle: false, spriteIdle: true } as never);
+  const start = performance.now() + 3000;
+  act(() => useGame.setState({ selection: null }));
+  frame(start);
+
+  clipSpy.mockClear();
+  drawMock.mockClear();
+  // Past one idle interval: wakes an unclipped redraw so visible idle sprites advance.
+  frame(start + 250);
+  expect(drawMock).toHaveBeenCalledTimes(1);
+  expect(clipSpy).not.toHaveBeenCalled();
+});
+
 it('city title banners are full pass-through: overhanging banners never capture clicks, right-clicks, or hover, while the city hex still selects the city', () => {
   const client = useGame.getState().client as FixtureClient;
   const state = client.debugState();
@@ -857,6 +890,16 @@ it('city title banners are full pass-through: overhanging banners never capture 
   act(() => map.dispatchEvent(new PointerEvent('pointerdown', { clientX: cityPt.x, clientY: cityPt.y, button: 0, pointerId: 2, pointerType: 'mouse', bubbles: true })));
   act(() => map.dispatchEvent(new PointerEvent('pointerup', { clientX: cityPt.x, clientY: cityPt.y, button: 0, pointerId: 2, pointerType: 'mouse', bubbles: true })));
   expect(useGame.getState().selection).toEqual({ kind: 'city', id: city.id });
+});
+
+it('pixel-mode trackpad two-finger wheel zoom updates camera synchronously without rAF starvation (#1322)', () => {
+  const before = camera().zoom;
+  const deltaY = -40;
+  act(() => map.dispatchEvent(new WheelEvent('wheel', { clientX: 500, clientY: 300, deltaY, deltaMode: 0, ctrlKey: false, bubbles: true, cancelable: true })));
+  const afterFirst = camera().zoom;
+  expect(afterFirst).toBeCloseTo(before * Math.exp(-deltaY * 0.0018), 5);
+  act(() => map.dispatchEvent(new WheelEvent('wheel', { clientX: 500, clientY: 300, deltaY, deltaMode: 0, ctrlKey: false, bubbles: true, cancelable: true })));
+  expect(camera().zoom).toBeCloseTo(afterFirst * Math.exp(-deltaY * 0.0018), 5);
 });
 
 

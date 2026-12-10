@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+// @vitest-environment happy-dom
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FixtureClient } from '../test/fixtureEngine';
@@ -103,6 +103,20 @@ it('rings the inline veteran promotion picker on UnitPanel when promotion_choice
   expect(el?.getAttribute('data-testid')).toBe('veteran-promotion-picker');
   expect(el?.textContent).toContain('Bulwark');
   expect(el?.textContent).toContain('Shock');
+});
+
+it('rings the inline veteran rename button on UnitPanel when a level-3+ military unit is selected', () => {
+  const original = view.units.find((u) => u.owner === view.me)!;
+  const unit: UnitView = {
+    ...original,
+    kind: 'Spearman',
+    military: true,
+    level: 3,
+    name: '1st Legio',
+  };
+  render(<div className="unit-panel"><UnitPanel unit={unit} view={view} /></div>);
+  const el = targetElement({ kind: 'control', name: 'renameVeteran' });
+  expect(el?.getAttribute('data-testid')).toBe('unit-rename-btn');
 });
 
 it('rings the exact rival row named in the diplomacy lesson even when another met rival leads on VP', () => {

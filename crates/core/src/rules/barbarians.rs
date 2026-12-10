@@ -635,20 +635,27 @@ fn melee_odds(state: &GameState, u: &crate::state::Unit, d: &crate::state::Unit)
         0,
     );
     let terrain = state.map.get(d.pos).map_or(Terrain::Plains, |t| t.terrain);
-    let def = combat::unit_defense_total_rules(
-        state.setup.rule_experiments.faction_rules_off,
-        state.player(d.owner).faction,
-        state.made_by(d),
-        d.kind,
-        d.hp,
-        terrain,
-        d.fortify,
-        super::promotion::level_for_rules(
-            state.setup.rule_experiments.faction_rules_off,
-            state.player(d.owner).faction,
-            d.xp,
-        ),
-    );
+    let off = state.setup.rule_experiments.faction_rules_off;
+    let def_faction = state.player(d.owner).faction;
+    let def_made_by = state.made_by(d);
+    let def =
+        combat::unit_defense_total_rules(
+            off,
+            def_faction,
+            def_made_by,
+            d.kind,
+            d.hp,
+            terrain,
+            d.fortify,
+            super::promotion::level_for_rules(off, def_faction, d.xp),
+        ) + combat::rome_barbarian_bonus_rules(off, def_faction, def_made_by, d.kind, false, true)
+            + combat::cossack_homeland_bonus_rules(
+                off,
+                def_faction,
+                def_made_by,
+                d.kind,
+                combat::in_or_adjacent_own_territory(state, d.owner, d.pos),
+            );
     (combat::base_damage(atk, def), combat::base_damage(def, atk))
 }
 
@@ -1264,9 +1271,16 @@ pub fn clear_camps(state: &mut GameState, events: &mut Vec<Event>) {
         match clearer {
             Some((unit, by)) => {
                 // The Celts (and their team) get nothing for a camp their own rite raised.
-                let gold = match camp.rite {
-                    Some(raiser) if state.team_of(raiser) == state.team_of(by) => 0,
-                    _ => gold,
+                let gold = if crate::data::no_gold_rules(
+                    state.setup.rule_experiments.faction_rules_off,
+                    state.player(by).faction,
+                ) {
+                    0
+                } else {
+                    match camp.rite {
+                        Some(raiser) if state.team_of(raiser) == state.team_of(by) => 0,
+                        _ => gold,
+                    }
                 };
                 let p = state.player_mut(by);
                 p.gold = crate::validation::credit_gold(p.gold, gold);

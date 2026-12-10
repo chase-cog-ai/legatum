@@ -10,7 +10,7 @@ import { test, expect } from './fixtures';
 import { endPlanning } from './turnActions';
 import { coreFixture } from '../src/test/coreFixture';
 import { siegeFixture } from '../src/test/siegeFixture';
-import { refreshVision, spawnUnit } from '../src/test/fixtureEngine';
+import { meetAll, refreshVision, spawnUnit } from '../src/test/fixtureEngine';
 
 interface UnitAnimStats {
   sheetsLoaded: number;
@@ -71,6 +71,8 @@ async function openIsolatedScene(
   const context = await browser.newContext({ viewport, reducedMotion });
   const page = await context.newPage();
   await page.emulateMedia({ reducedMotion });
+  // Keep external cinematics from covering the map during deterministic sprite playback QA.
+  await page.route('https://cinematics.playlegatum.com/**', (route) => route.abort('failed'));
   await page.addInitScript((game) => {
     if (!location.protocol.startsWith('http')) return;
     localStorage.setItem('legatum.autosave.v1', JSON.stringify({
@@ -139,8 +141,8 @@ test('captures isolated cold-load Spearman comparisons, fallbacks, and live move
   const report: Record<string, unknown> = {};
 
   const variants: { name: string; query: string; expectedMinSheets: number }[] = [
-    { name: 'static', query: '', expectedMinSheets: 0 },
-    { name: 'painterly-idle', query: '&sprites=painterly&spritesIdle=1', expectedMinSheets: 1 },
+    { name: 'static', query: '&sprites=off', expectedMinSheets: 0 },
+    { name: 'painterly-idle', query: '', expectedMinSheets: 1 },
     { name: 'pixel-idle', query: '&sprites=pixel&spritesIdle=1', expectedMinSheets: 1 },
     { name: 'base-idle', query: '&sprites=base&spritesIdle=1', expectedMinSheets: 1 },
   ];
@@ -192,7 +194,7 @@ test('captures isolated cold-load Spearman comparisons, fallbacks, and live move
   // Distinct move + attack live playback verification (idle OFF) in a fresh no-preference context.
   {
     const { context, page, coldLoadMs } = await openIsolatedScene(
-      browser, serverURL, motionFixture, '&sprites=painterly', { width: 1440, height: 900 }, 'no-preference', 0,
+      browser, serverURL, motionFixture, '&sprites=painterly&spritesIdle=0', { width: 1440, height: 900 }, 'no-preference', 0,
     );
     try {
       // Before ending turn with idle OFF, zero sheets should be loaded yet.
@@ -263,7 +265,7 @@ test('renders and animates Keshig (Mongols Cataphract) and Field Cannon in paint
   // Verify real ranged attacks + moves + per-unit contact frames for BOTH Keshig and Field Cannon at BOTH viewports.
   for (const vp of viewports) {
     const { context, page } = await openIsolatedScene(
-      browser, serverURL, fixture, '&sprites=painterly', { width: vp.width, height: vp.height }, 'no-preference', 0,
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=0', { width: vp.width, height: vp.height }, 'no-preference', 0,
     );
     try {
       await page.evaluate(({ kId, fcId, tEast, tSouth, focusHex }) => {
@@ -317,7 +319,7 @@ test('renders and animates Keshig (Mongols Cataphract) and Field Cannon in paint
     kMelee.goto = { q: mc.q + 2, r: mc.r };
     refreshVision(ms);
     const { context, page } = await openIsolatedScene(
-      browser, serverURL, coreFixture(ms), '&sprites=painterly', { width: 1440, height: 900 }, 'no-preference', 0,
+      browser, serverURL, coreFixture(ms), '&sprites=painterly&spritesIdle=0', { width: 1440, height: 900 }, 'no-preference', 0,
     );
     try {
       await endPlanning(page);
@@ -407,7 +409,7 @@ test('renders and animates all 10 Batch 1 Ancient/Classical/Medieval units in pa
   // Verify live ranged volleys (Archer, CompositeArcher, Crossbowman) + melee & movement at BOTH 1000x600 and 1440x900.
   for (const vp of viewports) {
     const { context, page } = await openIsolatedScene(
-      browser, serverURL, fixture, '&sprites=painterly', { width: vp.width, height: vp.height }, 'no-preference', 0,
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=0', { width: vp.width, height: vp.height }, 'no-preference', 0,
     );
     try {
       await page.evaluate(({ aId, caId, xbId, tE, tS, tW, focusHex }) => {
@@ -486,6 +488,8 @@ test('renders and animates all 11 Batch 2 Renaissance/Industrial/Machine/Modern 
   infantry.goto = { q: center.q - 3, r: center.r + 2 };
   tank.goto = { q: center.q + 2, r: center.r - 1 };
 
+  // The empires are already at war. Keep first-contact films out of the combat playback.
+  meetAll(s);
   refreshVision(s);
   const fixture = coreFixture(s);
 
@@ -525,7 +529,7 @@ test('renders and animates all 11 Batch 2 Renaissance/Industrial/Machine/Modern 
   // Verify live ranged volleys (Arquebusier, Howitzer, Artillery) + melee (Tank) & movement (Musketman) at BOTH viewports.
   for (const vp of viewports) {
     const { context, page } = await openIsolatedScene(
-      browser, serverURL, fixture, '&sprites=painterly', { width: vp.width, height: vp.height }, 'no-preference', 0,
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=0', { width: vp.width, height: vp.height }, 'no-preference', 0,
     );
     try {
       await page.evaluate(({ arqId, howId, artId, tE, tS, tW, focusHex }) => {
@@ -561,6 +565,263 @@ test('renders and animates all 11 Batch 2 Renaissance/Industrial/Machine/Modern 
       expect(motion.stats.drawnBySlug?.['artillery']?.attack ?? 0).toBeGreaterThan(0);
       expect(motion.stats.drawnBySlug?.['tank']?.attack ?? 0).toBeGreaterThan(0);
       expect(motion.stats.drawnBySlug?.['musketman']?.move ?? 0).toBeGreaterThan(0);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('renders and animates Batch 3 & 4 Contemporary/Future core and Faction Unique units in painterly mode at 1000x600 and 1440x900', async ({ browser, serverURL }) => {
+  test.setTimeout(180_000);
+  await mkdir(OUT_DIR, { recursive: true });
+  const { fixture: s } = siegeFixture();
+  // Assign distinct factions to players 0, 1, 2 so Contemporary/Future + representative Faction Uniques render together.
+  s.players[0].faction = 'Germany'; // Tank -> panzer; all 6 Contemporary/Future core slugs resolve cleanly.
+  s.players[1].faction = 'India'; // Knight -> war-elephant
+  s.players[2].faction = 'Egypt'; // Archer -> chariot-archer
+  const center = s.cities[0]?.pos ?? { q: 6, r: 6 };
+
+  const mech = spawnUnit(s, 0, 'MechanisedInfantry', { q: center.q - 2, r: center.r + 1 }, false);
+  const rocket = spawnUnit(s, 0, 'RocketArtillery', { q: center.q + 1, r: center.r }, false);
+  const mbt = spawnUnit(s, 0, 'MainBattleTank', { q: center.q, r: center.r + 1 }, false);
+  const hk = spawnUnit(s, 0, 'HunterKiller', { q: center.q - 1, r: center.r + 2 }, false);
+  const drones = spawnUnit(s, 0, 'CombatDrone', { q: center.q - 1, r: center.r + 1 }, false);
+  const autoArmour = spawnUnit(s, 0, 'AutonomousArmour', { q: center.q + 2, r: center.r }, false);
+  const panzer = spawnUnit(s, 0, 'Tank', { q: center.q + 1, r: center.r - 1 }, false);
+  // Enemy faction uniques visible beside the capital: India War Elephant + Egypt Chariot Archer.
+  spawnUnit(s, 1, 'Knight', { q: center.q + 2, r: center.r - 1 }, false);
+  spawnUnit(s, 2, 'Archer', { q: center.q + 1, r: center.r + 2 }, false);
+
+  const targetEast = { q: center.q + 3, r: center.r };
+  const targetSouth = { q: center.q - 1, r: center.r + 3 };
+  spawnUnit(s, 1, 'Spearman', targetEast, false);
+  spawnUnit(s, 1, 'Spearman', targetSouth, false);
+
+  // March across several open tiles so the move cycle can draw after its first sheet load.
+  const mechDestination = { q: center.q - 2, r: center.r + 4 };
+  mech.goto = mechDestination;
+  mbt.goto = { q: center.q, r: center.r + 2 };
+  hk.goto = { q: center.q - 1, r: center.r + 3 };
+  autoArmour.goto = { q: center.q + 3, r: center.r };
+  panzer.goto = { q: center.q + 2, r: center.r - 1 };
+
+  meetAll(s);
+  refreshVision(s);
+  const fixture = coreFixture(s);
+
+  const expectedSlugs = [
+    'mechanised-infantry', 'rocket-artillery', 'main-battle-tank',
+    'hunter-killer', 'drone-swarm', 'autonomous-armour',
+    'panzer', 'war-elephant', 'chariot-archer',
+  ];
+
+  const viewports = [
+    { label: '1000x600', width: 1000, height: 600 },
+    { label: '1440x900', width: 1440, height: 900 },
+  ];
+
+  for (const vp of viewports) {
+    const { context, page } = await openIsolatedScene(
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=1', { width: vp.width, height: vp.height }, 'no-preference', 1,
+    );
+    try {
+      await page.evaluate((focusHex) => {
+        (window as unknown as GameWindow).legatumMap?.centerOn?.(focusHex);
+      }, center);
+      await page.waitForFunction((slugs) => {
+        const st = (window as unknown as GameWindow).__legatumUnitAnimStats?.();
+        return !!st && slugs.every((sl) => st.loadedSheets.includes(`painterly|${sl}-idle-sheet.webp`));
+      }, expectedSlugs, { timeout: 10_000 });
+      const perf = await measureFrameTimes(page, 30);
+      for (const slug of expectedSlugs) {
+        expect(perf.stats.loadedSheets).toContain(`painterly|${slug}-idle-sheet.webp`);
+        expect(perf.stats.drawnBySlug?.[slug]?.idle ?? 0).toBeGreaterThan(0);
+      }
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-batch3-idle.png`) });
+    } finally {
+      await context.close();
+    }
+  }
+
+  // Verify live ranged volleys (RocketArtillery, CombatDrone) + melee (Panzer) & movement (MechanisedInfantry) at BOTH viewports.
+  for (const vp of viewports) {
+    const { context, page } = await openIsolatedScene(
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=0', { width: vp.width, height: vp.height }, 'no-preference', 0,
+    );
+    try {
+      await page.evaluate(({ rId, dId, tE, tS, focusHex }) => {
+        const w = window as unknown as GameWindow;
+        w.legatumMap?.centerOn?.(focusHex);
+        const g = w.legatum.getState();
+        g.editOrders((o) => [
+          ...o,
+          { type: 'RangedAttack', unit: rId, target: tE },
+          { type: 'RangedAttack', unit: dId, target: tS },
+        ]);
+      }, { rId: rocket.id, dId: drones.id, tE: targetEast, tS: targetSouth, focusHex: center });
+
+      await endPlanning(page);
+      await page.waitForTimeout(350);
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-batch3-motion.png`) });
+      await page.waitForFunction(() => {
+        const st = (window as unknown as GameWindow).__legatumUnitAnimStats?.();
+        return !!st
+          && st.loadedSheets.includes('painterly|rocket-artillery-attack-sheet.webp')
+          && st.loadedSheets.includes('painterly|drone-swarm-attack-sheet.webp')
+          && st.loadedSheets.includes('painterly|panzer-attack-sheet.webp')
+          && st.loadedSheets.includes('painterly|mechanised-infantry-move-sheet.webp')
+          && (st.contactFrameSlugs?.includes('rocket-artillery') ?? false)
+          && (st.contactFrameSlugs?.includes('drone-swarm') ?? false);
+      }, null, { timeout: 10_000 });
+      const motion = await measureFrameTimes(page, 20);
+      expect(motion.stats.drawnBySlug?.['rocket-artillery']?.attack ?? 0).toBeGreaterThan(0);
+      expect(motion.stats.drawnBySlug?.['drone-swarm']?.attack ?? 0).toBeGreaterThan(0);
+      expect(motion.stats.drawnBySlug?.['panzer']?.attack ?? 0).toBeGreaterThan(0);
+      expect(motion.stats.drawnBySlug?.['mechanised-infantry']?.move ?? 0).toBeGreaterThan(0);
+      expect(await page.evaluate((unit) => {
+        const game = (window as unknown as GameWindow).legatum.getState();
+        return game.views?.[game.seat]?.units.find((u) => u.id === unit)?.pos;
+      }, mech.id)).toEqual(mechDestination);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('renders and animates all 15 Batch 5 Barbarian raiders in painterly mode at 1000x600 and 1440x900', async ({ browser, serverURL }) => {
+  test.setTimeout(180_000);
+  await mkdir(OUT_DIR, { recursive: true });
+  const { fixture: s } = siegeFixture();
+  s.players[0].faction = 'Rome';
+  const center = s.cities[0]?.pos ?? { q: 6, r: 6 };
+  const BARB = 255;
+
+  const placements: Array<[Parameters<typeof spawnUnit>[2], number, number]> = [
+    ['Scout', -2, -1],
+    ['Spearman', -1, -1],
+    ['Archer', 0, -1],
+    ['Pikeman', 1, -1],
+    ['Crossbowman', 2, -1],
+    ['Musketman', -2, 0],
+    ['Arquebusier', -1, 0],
+    ['Rifleman', 1, 0],
+    ['FieldCannon', 2, 0],
+    ['TrenchInfantry', -2, 1],
+    ['Howitzer', -1, 1],
+    ['Infantry', 0, 1],
+    ['Artillery', 1, 1],
+    ['MechanisedInfantry', 2, 1],
+    ['RocketArtillery', 0, 2],
+  ];
+  for (const [kind, dq, dr] of placements) {
+    spawnUnit(s, BARB, kind, { q: center.q + dq, r: center.r + dr }, false);
+  }
+  refreshVision(s);
+  const fixture = coreFixture(s);
+
+  const expectedSlugs = [
+    'barbarian-scout', 'barbarian-spearman', 'barbarian-archer', 'barbarian-pikeman', 'barbarian-crossbowman',
+    'barbarian-musketman', 'barbarian-arquebusier', 'barbarian-rifleman', 'barbarian-field-cannon', 'barbarian-trench-infantry',
+    'barbarian-howitzer', 'barbarian-infantry', 'barbarian-artillery', 'barbarian-mechanised-infantry', 'barbarian-rocket-artillery',
+  ];
+
+  const viewports = [
+    { label: '1000x600', width: 1000, height: 600 },
+    { label: '1440x900', width: 1440, height: 900 },
+  ];
+
+  for (const vp of viewports) {
+    const { context, page } = await openIsolatedScene(
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=1', { width: vp.width, height: vp.height }, 'no-preference', 1,
+    );
+    try {
+      await page.evaluate((focusHex) => {
+        (window as unknown as GameWindow).legatumMap?.centerOn?.(focusHex);
+      }, center);
+      await page.waitForFunction((slugs) => {
+        const st = (window as unknown as GameWindow).__legatumUnitAnimStats?.();
+        return !!st && slugs.every((sl) => st.loadedSheets.includes(`painterly|${sl}-idle-sheet.webp`));
+      }, expectedSlugs, { timeout: 10_000 });
+      const perf = await measureFrameTimes(page, 30);
+      for (const slug of expectedSlugs) {
+        expect(perf.stats.loadedSheets).toContain(`painterly|${slug}-idle-sheet.webp`);
+        expect(perf.stats.drawnBySlug?.[slug]?.idle ?? 0).toBeGreaterThan(0);
+      }
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-batch5-barbarians-idle.png`) });
+    } finally {
+      await context.close();
+    }
+  }
+
+  // Verify live barbarian combat & movement during turn resolution at BOTH viewports.
+  for (const vp of viewports) {
+    const { context, page } = await openIsolatedScene(
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=0', { width: vp.width, height: vp.height }, 'no-preference', 0,
+    );
+    try {
+      await page.evaluate((focusHex) => {
+        (window as unknown as GameWindow).legatumMap?.centerOn?.(focusHex);
+      }, center);
+      await endPlanning(page);
+      await page.waitForTimeout(450);
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-batch5-barbarians-motion.png`) });
+      await page.waitForFunction(() => {
+        const st = (window as unknown as GameWindow).__legatumUnitAnimStats?.();
+        if (!st) return false;
+        const barbMoved = Object.entries(st.drawnBySlug ?? {}).some(([sl, c]) => sl.startsWith('barbarian-') && (c.move ?? 0) > 0);
+        const barbAttacked = Object.entries(st.drawnBySlug ?? {}).some(([sl, c]) => sl.startsWith('barbarian-') && (c.attack ?? 0) > 0);
+        return barbMoved || barbAttacked;
+      }, null, { timeout: 10_000 });
+      const motion = await measureFrameTimes(page, 20);
+      const barbActive = Object.entries(motion.stats.drawnBySlug ?? {}).filter(([sl, c]) => sl.startsWith('barbarian-') && ((c.move ?? 0) > 0 || (c.attack ?? 0) > 0));
+      expect(barbActive.length).toBeGreaterThan(0);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('renders and animates Russia Cossack and Inca Warak’aq in painterly mode at 1000x600 and 1440x900', async ({ browser, serverURL }) => {
+  test.setTimeout(120_000);
+  await mkdir(OUT_DIR, { recursive: true });
+  const { fixture: s } = siegeFixture();
+  s.players[0].faction = 'Russia'; // Cavalry -> cossack
+  s.players[1].faction = 'Inca'; // Archer -> warakaq
+  const center = s.cities[0]?.pos ?? { q: 6, r: 6 };
+
+  const cossack = spawnUnit(s, 0, 'Cavalry', { q: center.q + 1, r: center.r }, false);
+  spawnUnit(s, 1, 'Archer', { q: center.q + 2, r: center.r }, false);
+  cossack.goto = { q: center.q + 2, r: center.r };
+
+  refreshVision(s);
+  const fixture = coreFixture(s);
+  const expectedSlugs = ['cossack', 'warakaq'];
+  const viewports = [
+    { label: '1000x600', width: 1000, height: 600 },
+    { label: '1440x900', width: 1440, height: 900 },
+  ];
+
+  for (const vp of viewports) {
+    const { context, page } = await openIsolatedScene(
+      browser, serverURL, fixture, '&sprites=painterly&spritesIdle=1', { width: vp.width, height: vp.height }, 'no-preference', 1,
+    );
+    try {
+      await page.evaluate((focusHex) => {
+        (window as unknown as GameWindow).legatumMap?.centerOn?.(focusHex);
+      }, center);
+      await page.waitForFunction((slugs) => {
+        const st = (window as unknown as GameWindow).__legatumUnitAnimStats?.();
+        return !!st && slugs.every((sl) => st.loadedSheets.includes(`painterly|${sl}-idle-sheet.webp`));
+      }, expectedSlugs, { timeout: 10_000 });
+      const perf = await measureFrameTimes(page, 25);
+      for (const slug of expectedSlugs) {
+        expect(perf.stats.loadedSheets).toContain(`painterly|${slug}-idle-sheet.webp`);
+        expect(perf.stats.drawnBySlug?.[slug]?.idle ?? 0).toBeGreaterThan(0);
+      }
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-cossack-warakaq-idle.png`) });
+      await endPlanning(page);
+      await page.waitForTimeout(450);
+      await page.screenshot({ path: path.join(OUT_DIR, `${vp.label}-cossack-warakaq-motion.png`) });
     } finally {
       await context.close();
     }

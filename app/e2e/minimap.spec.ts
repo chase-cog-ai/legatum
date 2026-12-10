@@ -1,9 +1,10 @@
-import { expectRaceWhole } from './tour/helpers';
+import { expectRaceWhole, meetEveryone } from './tour/helpers';
 import type { Browser, Page } from '@playwright/test';
 import type { useGame } from '../src/store';
 import { test, expect, skipPeopleIntro } from './fixtures';
 import { auditOverlaySlots } from './layoutAudit';
 import { setMapSeed } from './mapSeed';
+import { openRivals } from './rivalsDrawer';
 
 // Playtest 3, G5: a Civ-style minimap. Desktop and tablets get a corner panel under or beside the
 // turn dock.
@@ -39,8 +40,13 @@ async function start(browser: Browser, baseURL: string | undefined, watchErrors:
 const overlaps = async (page: Page) => (await auditOverlaySlots(page))
   .filter((i) => !/^(map-viewport|counter-flight|map-compass)\b/.test(i.where) && !/^(map-viewport|counter-flight|map-compass):/.test(i.detail));
 
-async function expectOwnRaceRow(page: Page, _options: { allRows: boolean }) {
-  await expect(page.locator('.rv-row')).toHaveCount(8);
+async function expectOwnRaceRow(page: Page, { allRows }: { allRows: boolean }) {
+  await openRivals(page);
+  if (allRows) {
+    await meetEveryone(page);
+    await expect(page.locator('.rv-row')).toHaveCount(8);
+  }
+  await expect(page.locator('.rv-row.mine')).toBeVisible();
   await expect(page.getByTestId('minimap-canvas')).toBeVisible();
   await expectRaceWhole(page);
 }
@@ -53,6 +59,12 @@ test('desktop minimap: visible in the corner, click and drag move the map, short
     const panel = page.getByRole('region', { name: 'Minimap' });
     const canvas = panel.getByTestId('minimap-canvas');
     await expect(canvas).toBeVisible();
+    // A new game selects the capital. The minimap starts beside its panel.
+    await expect(page.locator('.city-panel')).toBeVisible();
+    const selection = (await page.locator('.left-dock').boundingBox())!;
+    expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual(selection.x + selection.width);
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
+    await expect(page.locator('.city-panel')).toHaveCount(0);
     // Bottom-left corner with docked lens controls along the top edge, clear of every other overlay.
     const box = (await panel.boundingBox())!;
     expect(box.x).toBeLessThanOrEqual(24);
@@ -263,6 +275,48 @@ for (const size of [
       await researchClose.waitFor({ state: 'visible', timeout: 3_000 }).then(() => researchClose.click(), () => {});
 
       // Switching back to Default lens restores the minimap canvas cleanly.
+      await minimap.getByRole('radio', { name: 'Default' }).click();
+      await expect(legend).toHaveCount(0);
+      await expect(minimap.getByTestId('minimap-canvas')).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`desktop ${size.width}x${size.height} with unit selected + active Settle: unit panel actions remain visible and clear of Settle legend (#1189)`, async ({ browser, baseURL, watchErrors }) => {
+    test.setTimeout(90_000);
+    const { context, page } = await start(browser, baseURL, watchErrors, size, false);
+    try {
+      await page.evaluate(() => {
+        const s = (window as unknown as GameWindow).legatum.getState();
+        const v = s.views![s.seat];
+        const u = v.units.find((x) => x.owner === v.me)!;
+        s.select({ kind: 'unit', id: u.id });
+      });
+      const unitPanel = page.locator('.unit-panel');
+      await expect(unitPanel).toBeVisible();
+      const minimap = page.getByRole('region', { name: 'Minimap' });
+      await minimap.getByRole('radio', { name: 'Settle' }).click();
+      const legend = minimap.locator('.lens-legend');
+      await expect(legend).toBeVisible();
+
+      const unitBox = (await unitPanel.boundingBox())!;
+      const legendBox = (await legend.boundingBox())!;
+      const sidebarBox = (await page.locator('.right-sidebar').boundingBox())!;
+      const legendOverlapsUnit =
+        unitBox.x < legendBox.x + legendBox.width &&
+        unitBox.x + unitBox.width > legendBox.x &&
+        unitBox.y < legendBox.y + legendBox.height &&
+        unitBox.y + unitBox.height > legendBox.y;
+      expect(legendOverlapsUnit, `.lens-legend must not overlap .unit-panel at ${size.width}x${size.height}`).toBe(false);
+      const legendOverlapsSidebar =
+        sidebarBox.x < legendBox.x + legendBox.width &&
+        sidebarBox.x + sidebarBox.width > legendBox.x &&
+        sidebarBox.y < legendBox.y + legendBox.height &&
+        sidebarBox.y + sidebarBox.height > legendBox.y;
+      expect(legendOverlapsSidebar, `.lens-legend must not overlap .right-sidebar at ${size.width}x${size.height}`).toBe(false);
+      if (size.width >= 800) expect(await overlaps(page)).toEqual([]);
+
       await minimap.getByRole('radio', { name: 'Default' }).click();
       await expect(legend).toHaveCount(0);
       await expect(minimap.getByTestId('minimap-canvas')).toBeVisible();

@@ -254,9 +254,8 @@ pub(crate) fn planned_gold_spent(view: &PlayerView, orders: &[Order]) -> i32 {
                 .cities
                 .iter()
                 .find(|c| c.id == *city && c.owner == view.me)
-                .and_then(|c| c.detail.as_ref())
-                .and_then(|d| d.buyable_tiles.iter().find(|t| t.tile == *tile))
-                .map_or(0, |t| t.price),
+                .and_then(|c| crate::production::tile_buy_quote(c, *tile))
+                .unwrap_or(0),
             Order::UpgradeUnit { unit } => view
                 .units
                 .iter()
@@ -385,6 +384,25 @@ pub(crate) fn production_value_with_policy(
     production_value_with_prizes(view, city, unit, defense, orders, false)
 }
 
+pub(crate) fn city_has_hangar_space(
+    view: &PlayerView,
+    city: &legatum_core::view::CityView,
+) -> bool {
+    let me = view.me;
+    let based = view
+        .aircraft
+        .iter()
+        .filter(|a| a.owner == me && a.city == city.id)
+        .count()
+        + usize::from(city_builds_air(city));
+    based
+        < if view.research.known.contains(&TechId::StealthTechnology) {
+            data::STEALTH_AIR_BASE_CAP
+        } else {
+            data::AIR_BASE_CAP
+        }
+}
+
 pub(crate) fn production_value_with_prizes(
     view: &PlayerView,
     city: &legatum_core::view::CityView,
@@ -394,19 +412,7 @@ pub(crate) fn production_value_with_prizes(
     prize_guard: bool,
 ) -> i32 {
     let me = view.me;
-    let based = view
-        .aircraft
-        .iter()
-        .filter(|a| a.owner == me && a.city == city.id)
-        .count()
-        + usize::from(city_builds_air(city));
-    if based
-        >= if view.research.known.contains(&TechId::StealthTechnology) {
-            data::STEALTH_AIR_BASE_CAP
-        } else {
-            data::AIR_BASE_CAP
-        }
-    {
+    if !city_has_hangar_space(view, city) {
         return 0;
     }
     let own = |kind: UnitKind| {
@@ -476,32 +482,6 @@ fn city_builds_air(city: &legatum_core::view::CityView) -> bool {
     city.detail.as_ref().is_some_and(|d| {
         matches!(d.producing, Some(legatum_core::ProductionItem::Unit { unit }) if data::is_aircraft(unit))
     })
-}
-
-/// A committed aircraft has a job when it finishes; do not count its own queue as coverage.
-pub(crate) fn useful_build(
-    view: &PlayerView,
-    city: &legatum_core::view::CityView,
-    unit: UnitKind,
-) -> bool {
-    match unit {
-        kind if data::is_fighter(kind) => {
-            coverage::guard_value(view, city, Some(legatum_core::UnitId(u32::MAX)), &[]) > 0
-        }
-        kind if data::is_bomber(kind) => {
-            let unlimited = data::has_unlimited_air_range(kind);
-            let range = data::unit_stats(kind).range;
-            view.cities.iter().any(|c| {
-                view.at_war(view.me, c.owner) && (unlimited || c.pos.distance(city.pos) <= range)
-            }) || view.units.iter().any(|u| {
-                u.military
-                    && !u.owner.is_barbarian()
-                    && view.at_war(view.me, u.owner)
-                    && (unlimited || u.pos.distance(city.pos) <= range)
-            })
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

@@ -379,6 +379,8 @@ pub enum Event {
         owner: PlayerId,
         unit_kind: UnitKind,
         at: Hex,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit_name: Option<String>,
     },
     SpartaKillHeal {
         player: PlayerId,
@@ -728,6 +730,13 @@ pub enum Event {
         receivers: Vec<PlayerId>,
         techs_each: u8,
     },
+    /// Russia enacted Scorched Earth (`Action::ScorchedEarth`): destroyed all owned tile
+    /// improvements for +2 permanent VP. Public.
+    ScorchedEarth {
+        player: PlayerId,
+        improvements_destroyed: u32,
+        strategic_destroyed: u32,
+    },
     /// The first Yam Relay Station's roads were laid (`roads::extend`): every city now joins `city`,
     /// the Station's city of `owner` (a Mongols empire), at `at`; `linked` cities were joined.
     /// Public.
@@ -844,6 +853,8 @@ pub enum Event {
         owner: PlayerId,
         unit_kind: UnitKind,
         level: u8,
+        /// Health restored automatically on level-up (+20 per level gained, capped at 100).
+        healed: i32,
         at: Hex,
     },
     /// A ground combat unit chose an A/B veteran specialization (`Order::PromoteUnit`).
@@ -852,7 +863,6 @@ pub enum Event {
         owner: PlayerId,
         unit_kind: UnitKind,
         perk: VeteranPerk,
-        healed: i32,
         at: Hex,
     },
     /// A land military unit pillaged an at-War empire's improved resource tile (`Order::Pillage`).

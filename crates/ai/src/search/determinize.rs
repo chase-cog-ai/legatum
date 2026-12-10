@@ -979,6 +979,7 @@ pub(crate) fn unit_from_view(u: &UnitView, view: &PlayerView) -> Unit {
         siege: u.siege,
         xp,
         promotions: u.promotions.clone(),
+        name: u.name.clone(),
         fortify: u.fortify,
         acted: false,
         created_turn: u.created_turn.unwrap_or(1),
@@ -1012,6 +1013,7 @@ pub(crate) fn fresh_unit(
         siege: false,
         xp: 0,
         promotions: Vec::new(),
+        name: None,
         fortify: 0,
         acted: false,
         created_turn: 1,
@@ -1170,12 +1172,19 @@ pub fn calibrate_economy(state: &mut GameState, view: &PlayerView) {
 /// idle. `since` is unknown to the view, so idle users keep their place by staying idle.
 fn own_supply(view: &PlayerView) -> Vec<legatum_core::resources::SupplyRecord> {
     use legatum_core::resources::{
-        SUPPLY_TIERS, SupplyRecord, SupplyUser, building_need, unit_need,
+        SUPPLY_TIERS, SupplyRecord, SupplyUser, building_need, fusion_waives, unit_need,
     };
+    let has_fusion = view
+        .research
+        .known
+        .contains(&legatum_core::TechId::FusionPower);
     let mut out = Vec::new();
     for c in view.cities.iter().filter(|c| c.owner == view.me) {
         let Some(d) = c.detail.as_ref() else { continue };
         for tier in SUPPLY_TIERS {
+            if has_fusion && fusion_waives(tier) {
+                continue;
+            }
             let Some(resource) = building_need(tier) else {
                 continue;
             };

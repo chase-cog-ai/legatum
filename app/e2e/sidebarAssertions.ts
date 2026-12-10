@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect } from './fixtures';
+import { openRivals } from './rivalsDrawer';
 
 /** A visible control is whole, in the column, and receives clicks at both edges. */
 async function whole(control: Locator) {
@@ -18,7 +19,7 @@ export async function expectSidebarGlance(page: Page) {
   for (const selector of ['.race-headline', '.sidebar-objective', '.sidebar-goal > summary, .sidebar-goal-action .goal-action-btn', '.cta']) {
     const el = sidebar.locator(selector);
     if (!await el.count() || !await el.isVisible()) continue;
-    // The next-Age objective sits below the always-open rivals table, so a short window scrolls to it.
+    // A short window may need to scroll to the next-Age objective.
     if (selector === '.sidebar-objective') await el.evaluate(x => x.scrollIntoView({ block: 'center' }));
     await whole(el);
     await sidebar.locator('.sidebar-scroll').evaluate(el => { el.scrollTop = 0; });
@@ -39,12 +40,19 @@ export async function expectSidebarGlance(page: Page) {
 export async function expectSidebarReachable(page: Page) {
   const sidebar = page.getByRole('complementary', { name: 'Empire sidebar' });
   const scroll = sidebar.locator('.sidebar-scroll');
-  // The rivals table is always open: its last row is reachable by scrolling and whole.
-  const rivalRows = sidebar.locator('.rivals .rv-row');
-  if (await rivalRows.count()) {
-    await rivalRows.last().evaluate(el => el.scrollIntoView({ block: 'center' }));
-    await whole(rivalRows.last());
-    await whole(sidebar.locator('.cta'));
+  // Open the collapsed Rivals table and check its last row alongside the pinned turn action.
+  const rivalsToggle = sidebar.getByTestId('leader-ribbon-toggle').first();
+  const rivalsWasOpen = (await rivalsToggle.getAttribute('aria-expanded')) === 'true';
+  await openRivals(page);
+  const rivals = sidebar.getByTestId('leader-ribbon-popover');
+  const lastRival = rivals.getByRole('table', { name: 'Rivals' }).locator('.rv-row').last();
+  await expect(lastRival).toBeVisible();
+  await lastRival.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await whole(lastRival);
+  await whole(sidebar.locator('.cta'));
+  if (!rivalsWasOpen) {
+    await rivals.getByRole('button', { name: 'Close Rivals table' }).click();
+    await expect(rivals).toBeHidden();
   }
   const groups = ['.sidebar-alerts', '.sidebar-goal', '.sidebar-turn-more'];
   for (const selector of groups) {
@@ -73,18 +81,51 @@ export async function expectSidebarReachable(page: Page) {
   }
   expect(await scroll.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto');
   expect(await scroll.evaluate(el => getComputedStyle(el).scrollbarWidth)).not.toBe('none');
-  await scroll.evaluate(el => { el.scrollTop = 0; });
-  await scroll.hover({ position: { x: 25, y: 120 } });
-  await page.mouse.wheel(0, 2000);
-  await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  if (await scroll.evaluate(el => el.scrollHeight > el.clientHeight + 1)) {
+    const wheelTarget = scroll.locator('.sidebar-objective, .hud-card, .sidebar-goal').first();
+    await wheelTarget.hover();
+    // Reset after hover so Playwright's scroll-into-view during hover cannot satisfy the wheel check.
+    await scroll.evaluate(el => { el.scrollTop = 0; });
+    await page.mouse.wheel(0, 2000);
+    await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    // Drag the native desktop scrollbar thumb to verify .sidebar-scroll receives pointer input.
+    await scroll.evaluate(el => { el.scrollTop = 0; });
+    const box = await scroll.boundingBox();
+    const barWidth = await scroll.evaluate(el => (el as HTMLElement).offsetWidth - el.clientWidth);
+    if (box && barWidth >= 4) {
+      const thumbX = box.x + box.width - barWidth / 2;
+      const thumbY = box.y + Math.min(24, box.height / 4);
+      await page.mouse.move(thumbX, thumbY);
+      await page.mouse.down();
+      await page.mouse.move(thumbX, Math.min(box.y + box.height - 8, thumbY + 75), { steps: 6 });
+      await page.mouse.up();
+      await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    }
+  }
+  // Open map space below the left side of the wider Leader Ribbon (outside .sidebar-scroll) stays click-through.
+  const ribbonBox = await sidebar.locator('.leader-ribbon').boundingBox();
+  const scrollBox = await scroll.boundingBox();
+  if (ribbonBox && scrollBox && scrollBox.x - ribbonBox.x >= 20 && scrollBox.height >= 20) {
+    const mapHit = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && !hit.closest('.right-sidebar');
+    }, { x: ribbonBox.x + 10, y: scrollBox.y + 10 });
+    expect(mapHit, 'open map below left side of Leader Ribbon stays click-through').toBe(true);
+  }
   const turnMore = sidebar.locator('.sidebar-turn-more');
   const last = await turnMore.isVisible() ? turnMore : sidebar.locator('.rivals');
-  await last.evaluate(el => el.scrollIntoView({ block: 'end' }));
+  if (await last.count() && await last.isVisible()) await last.evaluate(el => el.scrollIntoView({ block: 'end' }));
   await whole(sidebar.locator('.cta'));
   // The race headline exists only while a team holds its VP target.
-  if (await sidebar.locator('.race-headline').count()) await whole(sidebar.locator('.race-headline'));
+  if (await sidebar.locator('.race-headline').count()) {
+    await sidebar.locator('.race-headline').evaluate(el => el.scrollIntoView({ block: 'nearest' }));
+    await whole(sidebar.locator('.race-headline'));
+  }
   // Keyboard also reaches the expanded content without being captured by the map.
-  await (await turnMore.isVisible() ? turnMore.locator(':scope > summary') : sidebar.locator('.rivals button.rv-row, .rivals-foot button').last()).focus();
+  const focusTarget = await turnMore.isVisible()
+    ? turnMore.locator(':scope > summary')
+    : sidebar.locator('.rivals button.rv-row, .rivals-foot button, .leader-ribbon button').first();
+  await focusTarget.focus();
   await page.keyboard.press('Tab');
   expect(await sidebar.evaluate(el => el.contains(document.activeElement))).toBe(true);
 }

@@ -15,10 +15,13 @@ import { RivalsTable } from './RivalsTable';
 import { LeaderRibbon } from './LeaderRibbon';
 import { SidebarAgeCards } from './EraObjectives';
 import { SidebarFactionGoal } from './FactionGoalProgress';
+import { useRowsBelow } from './useRowsBelow';
 
 /** Always-visible victory race (pillar 4): Civ 6 horizontal leader ribbon at top-right with on-demand Rivals table popover and 1-click Score ledger. */
 export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
   const phone = usePhoneLayout();
+  const sidebarScroll = useRef<HTMLDivElement>(null);
+  const empiresBelow = useRowsBelow(sidebarScroll, '.rv-row');
   const view = useGame((s) => (s.views ? s.views[s.seat] : null));
   const observer = useGame((s) => s.observer);
   const spectator = useGame((s) => s.spectator);
@@ -36,7 +39,7 @@ export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
   const drawerRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const [rivalsOpen, setRivalsOpen] = useState(false);
-  const model = useMemo(() => (view ? buildVpModel(view) : null), [view]);
+  const model = useMemo(() => (view ? buildVpModel(view, { neutral: observer.active }) : null), [view, observer.active]);
 
   const restoreOpenerFocus = () => {
     const opener = openerRef.current?.isConnected
@@ -86,7 +89,7 @@ export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
   if (!view) return null;
   const finished = view.finished;
   const victoryClosed = view.finished || !!view.continued_after_victory;
-  const tracks = buildTracks(view, { aliveOnly: true });
+  const tracks = buildTracks(view, { aliveOnly: true, neutral: observer.active });
   // Incoming offers still awaiting a valid response: the same list as "Respond to offer".
   const incoming = pendingDecisions(view, orders[seat] ?? [], errors[seat] ?? [], { humans, orders, errors })
     .filter((d) => d.kind === 'diplomacy').length;
@@ -107,7 +110,7 @@ export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
   // A seat's relation with a team, as its row shows it; a declaration queued this turn reads as on the city card.
   const relationOf = (row: VpRow): RowRelation | null => {
     if (fullMap) return null;
-    if (row.isMine) return null;
+    if (row.isMine || row.team === view.team) return null;
     if (declaredOn(row.team)) {
       // A surprise war starts this turn; one that breaks an Alliance starts next turn (the War plate says the same).
       const war = warDeclaration(view, row.team);
@@ -171,55 +174,58 @@ export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
       onOpenScoreLedger={() => { setRivalsOpen(false); set({ vpExpanded: true }); feel.select(); }}
       incomingDiplomacy={finished || readOnly ? 0 : incoming}
     />
-    {rivalsOpen && (
-      <div ref={drawerRef} id="leader-ribbon-drawer" className="lr-popover paper-grain" data-testid="leader-ribbon-popover" role="region" aria-label="Rivals ledger">
-        <header className="lr-popover-head vhc-head">
-          <h3>Victory race</h3>
-          <div className="lr-popover-head-actions">
-            <button type="button" className="link" aria-haspopup="dialog" onClick={() => { setRivalsOpen(false); set({ vpExpanded: true }); }}>Score ledger</button>
-            <button type="button" className="lr-popover-close" aria-label="Close Rivals table" onClick={() => { setRivalsOpen(false); restoreOpenerFocus(); }}>×</button>
-          </div>
-        </header>
-        {!victoryClosed && model!.holds.length > 0 && (
-          <div className="race-headline">
-            <HoldStrips model={model!} named />
-          </div>
-        )}
-        <RivalsTable
-          view={view}
-          model={raceModel!}
-          relationOf={relationOf}
-          onOpen={onRowClick}
-          observerPerspective={activePerspective}
-          below={rival ? { team: rival.team, node: <CoalitionStrip view={view} rival={rival} /> } : null}
-        />
-        {!finished && !readOnly && (
-          <footer className="vp-foot rivals-foot">
-            <button type="button" className="link" onClick={() => { setRivalsOpen(false); set({ diplomacyOpen: true }); }}>
-              Diplomacy{incoming ? ` (${incoming})` : ''}
-            </button>
-          </footer>
-        )}
-      </div>
-    )}
-    {!rivalsOpen && !victoryClosed && model!.holds.length > 0 && (
-      <div className="race-headline hud-card">
-        <HoldStrips model={model!} named />
-      </div>
-    )}
-    {!rivalsOpen && againstYou && (
-      <div className="rv-coalition rv-coalition-against hud-card" data-testid="coalition-against-you" role="status">
-        <p className="rv-coalition-line"><Icon name="ui-alert" size={13} />{againstYou.head}</p>
-        {againstYou.detail && <Tip as="div" className="rv-coalition-line muted rv-coalition-tip" placement="left" content={<><div>{PACT_AGAINST_YOU_RULE}</div><PactBreakdown view={view} pact={view.diplomacy!.pact!} /></>}>{againstYou.detail}</Tip>}
-      </div>
-    )}
-    {!rivalsOpen && rival && (
-      <div className="hud-card lr-coalition-card">
-        <CoalitionStrip view={view} rival={rival} />
-      </div>
-    )}
-    {!rivalsOpen && showGoal && !finished && !readOnly && <SidebarFactionGoal view={view} />}
-    {!rivalsOpen && !finished && !readOnly && model && <SidebarAgeCards view={view} />}
+    <div ref={sidebarScroll} className="sidebar-scroll" tabIndex={0} aria-label="Race and turn details">
+      {rivalsOpen && (
+        <div ref={drawerRef} id="leader-ribbon-drawer" className="lr-popover paper-grain" data-testid="leader-ribbon-popover" role="region" aria-label="Rivals ledger">
+          <header className="lr-popover-head vhc-head">
+            <h3>Victory race</h3>
+            <div className="lr-popover-head-actions">
+              <button type="button" className="link" aria-haspopup="dialog" onClick={() => { setRivalsOpen(false); set({ vpExpanded: true }); }}>Score ledger</button>
+              <button type="button" className="lr-popover-close" aria-label="Close Rivals table" onClick={() => { setRivalsOpen(false); restoreOpenerFocus(); }}>×</button>
+            </div>
+          </header>
+          {!victoryClosed && model!.holds.length > 0 && (
+            <div className="race-headline">
+              <HoldStrips model={model!} named />
+            </div>
+          )}
+          <RivalsTable
+            view={view}
+            model={raceModel!}
+            relationOf={relationOf}
+            onOpen={onRowClick}
+            observerPerspective={activePerspective}
+            below={rival ? { team: rival.team, node: <CoalitionStrip view={view} rival={rival} /> } : null}
+          />
+          {!finished && !readOnly && (
+            <footer className="vp-foot rivals-foot">
+              <button type="button" className="link" onClick={() => { setRivalsOpen(false); set({ diplomacyOpen: true }); }}>
+                Diplomacy{incoming ? ` (${incoming})` : ''}
+              </button>
+            </footer>
+          )}
+        </div>
+      )}
+      {!rivalsOpen && !victoryClosed && model!.holds.length > 0 && (
+        <div className="race-headline hud-card">
+          <HoldStrips model={model!} named />
+        </div>
+      )}
+      {!rivalsOpen && againstYou && (
+        <div className="rv-coalition rv-coalition-against hud-card" data-testid="coalition-against-you" role="status">
+          <p className="rv-coalition-line"><Icon name="ui-alert" size={13} />{againstYou.head}</p>
+          {againstYou.detail && <Tip as="div" className="rv-coalition-line muted rv-coalition-tip" placement="left" content={<><div>{PACT_AGAINST_YOU_RULE}</div><PactBreakdown view={view} pact={view.diplomacy!.pact!} /></>}>{againstYou.detail}</Tip>}
+        </div>
+      )}
+      {!rivalsOpen && rival && (
+        <div className="hud-card lr-coalition-card">
+          <CoalitionStrip view={view} rival={rival} />
+        </div>
+      )}
+      {!rivalsOpen && showGoal && !finished && !readOnly && <SidebarFactionGoal view={view} />}
+      {!rivalsOpen && !finished && !readOnly && model && <SidebarAgeCards view={view} />}
+      {empiresBelow > 0 && <button type="button" className="sidebar-more" data-testid="sidebar-more" onClick={() => sidebarScroll.current?.scrollBy({ top: sidebarScroll.current.clientHeight * 0.8, behavior: 'smooth' })}>+{empiresBelow} more {empiresBelow === 1 ? 'empire' : 'empires'}</button>}
+    </div>
   </>;
 
   return (
@@ -229,7 +235,7 @@ export function VpTrack({ showGoal = false }: { showGoal?: boolean } = {}) {
         <span>You <b data-celebration-counter="vp">{mine?.vp ?? 0}/{mine?.target ?? 0}</b></span>
         <span>Lead {leader?.vp ?? 0}/{leader?.target ?? 0} <span aria-hidden="true">▾</span></span>
       </button>}
-      {!phone && <section ref={panel} className="panel vp leader-ribbon-dock" aria-label="Victory race" data-overlay-slot="victory-race" style={{ ['--vp-teams' as string]: tracks.length }}>
+      {!phone && <section ref={panel} className="panel vp leader-ribbon-dock" aria-label="Victory race" data-overlay-slot="victory-race">
         {raceDetails}
       </section>}
     </>

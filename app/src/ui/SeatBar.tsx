@@ -2,12 +2,12 @@ import { GoalActionRow } from './GoalActions';
 import { FactionGoalProgressLine } from './FactionGoalProgress';
 import { AUTOMATION_NO_CHOICE, automatedUnits } from '../automation';
 import { orderUnit, setUnitOrder } from '../orders';
-import { Component, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useState, type ErrorInfo, type ReactNode } from 'react';
 import { nextDecision as nextPendingDecision, pendingDecisions } from '../turnFlow';
 import { unitCardLeads } from './turnLead';
 import { EndTurnConfirmation } from './EndTurnConfirmation';
 import { readySelected } from '../commands';
-import { feel } from '../feel';
+import { feel, useCombatFx } from '../feel';
 import { canResolveToEnd, isSeatEliminated, observerController, pendingAlarms, seatSpectator, useGame, type Seat } from '../store';
 import { useCelebration } from '../celebrate/MomentLane';
 import type { Order, OrderError, PlayerView, UnitView } from '../types';
@@ -25,11 +25,12 @@ import { BUILDING_NAME, itemName } from '../data';
 import { empireOfPlayer } from '../empires';
 import { bankruptcyWarning, FORECAST_ASSUMPTIONS, idleProductionWarning, woundedNearEnemies } from './forecastWarnings';
 import { usePhoneLayout } from './usePhoneLayout';
+import { useReducedMotion } from './useReducedMotion';
+import { motionStill } from './motion';
 import { useCoarsePointer } from './useCoarsePointer';
 import { useAdvisor } from './advisorModel';
 import { LastTurnButton } from './TurnReport';
 import { useScrollHint } from './useScrollHint';
-import { useRowsBelow } from './useRowsBelow';
 import { counted } from '../plural';
 import { foreignCityChoice } from './ForeignCityActions';
 import { buyIsPrimary } from './CityBuy';
@@ -146,9 +147,8 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
   const stopResolving = useGame((s) => s.stopResolving);
   const [showOrders, setShowOrders] = useState(false);
   const { scroll: body, overflow: bodyScrolls } = useScrollHint();
-  const sidebarScroll = useRef<HTMLDivElement>(null);
-  const empiresBelow = useRowsBelow(sidebarScroll, '.rv-row');
   const phone = usePhoneLayout();
+  const ctaStill = motionStill(useReducedMotion(), useCombatFx().enabled);
   const touch = useCoarsePointer();
   const net = useGame((s) => s.net);
   const siegeSeen = useGame((s) => s.siegeSeen);
@@ -173,7 +173,7 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
     const obsView = views[seat];
     return (
       <div className="panel seatbar" data-overlay-slot="turn-bar">
-        <div ref={sidebarScroll} className="sidebar-scroll hud-top-right">{race}</div>
+        <div className="hud-top-right">{race}</div>
         <div className="hud-bottom-right">
           <div className="turn-action-dock">
             <LastTurnButton />
@@ -346,7 +346,7 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
   // until the selection or the inbox is closed.
   const stepBack = returnOwned || diplomacyOpen || (!!selection && (selection.kind === 'unit' ? view.units : selection.kind === 'air' ? view.aircraft ?? [] : view.cities)
     .some((x) => x.id === selection.id && x.owner === view.me));
-  if (phone && eliminated) return <div className="phone-turn-dock" data-overlay-slot="turn-dock" data-testid="phone-spectator-dock">
+  if (phone && eliminated) return <>{race}<div className="phone-turn-dock" data-overlay-slot="turn-dock" data-testid="phone-spectator-dock">
     <button className="btn" onClick={onOpenDetails} aria-controls="phone-sheet-content" aria-label="Room progress">{remote && !view.finished && net?.turnSecondsLeft != null ? <span role="timer">Turn · {disconnected ? '—' : `${Math.floor(net.turnSecondsLeft / 60)}:${String(net.turnSecondsLeft % 60).padStart(2, '0')}`}</span> : 'Standings'}</button>
     {observerCanAdvance ? (
       <button className="btn primary" onClick={readyAndPass} disabled={!!busy || view.finished || disconnected || ready[seat] || resolvingToEnd}>
@@ -355,8 +355,8 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
     ) : (
       <button className="btn" disabled>{cta.label}</button>
     )}
-  </div>;
-  if (phone) return <div className="phone-turn-dock" data-overlay-slot="turn-dock" data-pending-decisions={decisions.length}>
+  </div></>;
+  if (phone) return <>{race}<div className="phone-turn-dock" data-overlay-slot="turn-dock" data-pending-decisions={decisions.length}>
     <button className="btn" onClick={onOpenDetails} aria-controls="phone-sheet-content" aria-label="This Turn">{remote && !view.finished && net?.turnSecondsLeft != null ? <span role="timer">Turn · {disconnected ? "—" : `${Math.floor(net.turnSecondsLeft / 60)}:${String(net.turnSecondsLeft % 60).padStart(2, "0")}`}</span> : "This Turn"}</button>
     {/* While a decision is pending, Next names it, is the primary call to action, and goes where its
         label says (the CTA's decision, as on desktop), not to whatever follows the selection. */}
@@ -369,7 +369,7 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
       {ready[seat] ? 'Keep planning' : !remote && humans.length === 1 ? 'End turn' : 'Ready'}
     </button>
     <EndTurnConfirmation onConfirm={confirmEndTurn} />
-  </div>;
+  </div></>;
 
   // Pillar 9: a rival city's card offering an attack makes that attack the one primary, so the turn's
   // call to action steps back while the card is open (a broken order still outranks it).
@@ -380,17 +380,14 @@ export function SeatBar({ phoneDetails = false, onOpenDetails, race }: { phoneDe
     // A selected unit's card holds the primary while the turn's call to action is routine (turnLead.ts).
     || (selectedOwnUnit && cta.kind === 'todo' && unitCardLeads(decisions, selection));
   return (
-    <div className="panel seatbar" data-overlay-slot="turn-dock">
-      <div ref={sidebarScroll} className="sidebar-scroll hud-top-right" tabIndex={0} aria-label="Race and turn details">
-        {race}
-        {empiresBelow > 0 && <button type="button" className="sidebar-more" data-testid="sidebar-more" onClick={() => sidebarScroll.current?.scrollBy({ top: sidebarScroll.current.clientHeight * 0.8, behavior: 'smooth' })}>+{empiresBelow} more {empiresBelow === 1 ? 'empire' : 'empires'}</button>}
-      </div>
-      <div className="hud-bottom-right">
+    <div className="panel seatbar">
+      <div className="hud-top-right">{race}</div>
+      <div className="hud-bottom-right" data-overlay-slot="turn-dock">
         {details}
         <div className="turn-action-dock" data-testid="turn-action-dock">
           <EndTurnConfirmation onConfirm={confirmEndTurn} />
           {countdown}
-          <button className={`cta ${cta.kind}${next?.kind === 'diplomacy' && view.diplomacy?.calls?.some((c) => c.id === next.id) ? ' cta-call' : ''}${stepped ? ' stepped' : ''}${cta.label === 'Choose production' ? ` cta-production${automationNeedsChoice ? ' cta-long' : ''}` : cta.sub.length > 32 || next?.kind === 'siege' ? ' cta-long' : ''}`} onClick={cta.onClick} disabled={!!busy || (view.finished && cta.kind !== 'todo') || disconnected || cta.disabled}>
+          <button className={`cta ${cta.kind}${ctaStill ? ' cta-still' : ''}${next?.kind === 'diplomacy' && view.diplomacy?.calls?.some((c) => c.id === next.id) ? ' cta-call' : ''}${stepped ? ' stepped' : ''}${cta.label === 'Choose production' ? ` cta-production${automationNeedsChoice ? ' cta-long' : ''}` : cta.sub.length > 32 || next?.kind === 'siege' ? ' cta-long' : ''}`} onClick={cta.onClick} disabled={!!busy || (view.finished && cta.kind !== 'todo') || disconnected || cta.disabled}>
             <span className="cta-label">{cta.label}</span>
             <span className="cta-sub">
               <span><Amounts text={cta.sub} /></span> {!cta.act && !touch && !returnOwned && ((cta.kind === 'todo' && !ready[seat]) || cta.kind === 'ready') && <Kbd>Return</Kbd>}

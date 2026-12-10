@@ -472,6 +472,10 @@ pub struct Unit {
     /// Chosen A/B veteran specializations (`rules::promotion`). Kept through upgrades.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promotions: Vec<VeteranPerk>,
+    /// Deterministic or player-chosen veteran name assigned at promotion level 3
+    /// (`rules::promotion`). Kept through upgrades. Omitted when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Fortification defense bonus (0..=FORTIFY_MAX), +3 per full idle turn.
     pub fortify: i32,
     /// Moved or fought this turn (no healing).
@@ -703,6 +707,11 @@ impl City {
         if self.producing == Some(item) {
             return self.production_stored;
         }
+        if self.carries_to(item) {
+            // A legacy purchase's share is forfeited on a switch; only earned Production carries.
+            let purchased = self.bought.as_ref().map_or(0, |bought| bought.progress);
+            return self.production_stored - purchased + self.banked(item);
+        }
         if matches!(item, ProductionItem::Project { .. }) {
             return 0;
         }
@@ -712,6 +721,15 @@ impl City {
             } else {
                 self.production_stored
             }
+    }
+
+    /// Whether switching the active build to `item` carries its progress over: `item` is a newer
+    /// form of the unit being built (`data::is_newer_form`), so a unit line's progress is never
+    /// stranded on a form the player no longer wants.
+    pub fn carries_to(&self, item: ProductionItem) -> bool {
+        matches!((self.producing, item),
+            (Some(ProductionItem::Unit { unit: old }), ProductionItem::Unit { unit: new })
+                if crate::data::is_newer_form(old, new))
     }
 
     /// Change the active build. The old unit or building keeps its progress in the bank;
@@ -732,14 +750,17 @@ impl City {
             return next;
         }
         self.forfeit_purchase();
+        let upgrade = next.is_some_and(|item| self.carries_to(item));
         let previous = std::mem::replace(&mut self.producing, next);
         let mut carried = self.production_stored;
-        if let Some(
-            old @ (ProductionItem::Unit { .. }
-            | ProductionItem::Building { .. }
-            | ProductionItem::Wonder { .. }
-            | ProductionItem::Improvement { .. }),
-        ) = previous
+        // A newer form of the same unit keeps the line's progress; anything else banks it.
+        if !upgrade
+            && let Some(
+                old @ (ProductionItem::Unit { .. }
+                | ProductionItem::Building { .. }
+                | ProductionItem::Wonder { .. }
+                | ProductionItem::Improvement { .. }),
+            ) = previous
         {
             self.bank(old, carried);
             carried = 0;
@@ -1010,6 +1031,10 @@ pub struct Player {
     /// (`goals::tomb_city`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tomb_city: Option<CityId>,
+    /// Russia's Scorched Earth (`Action::ScorchedEarth`, `goals::GoalRule::ScorchedEarth`):
+    /// whether the one-time action has been used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scorched_earth_used: bool,
     /// Free technologies a rival's Share the Signal broadcast left this empire to choose
     /// (`Action::ChooseFreeTechs`). The prompt persists across turns; nothing auto-picks.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -1243,6 +1268,7 @@ static BARBARIAN_PLAYER: std::sync::LazyLock<Player> = std::sync::LazyLock::new(
     tomb_work: false,
     tomb_turns: 0,
     tomb_city: None,
+    scorched_earth_used: false,
     faction_goal_reached_before: false,
     free_techs_pending: 0,
     free_techs_from: None,
@@ -1336,6 +1362,13 @@ impl GameState {
         let river = step - base;
         Some(if self.is_chariot_archer(u) {
             crate::data::chariot_step_cost(base, self.unit_moves_of(u)) + river
+        } else if self.is_warakaq(u)
+            && self
+                .map
+                .get(to)
+                .is_some_and(|t| matches!(t.terrain, Terrain::Hills | Terrain::Forest))
+        {
+            1 + river
         } else {
             step
         })
@@ -1356,6 +1389,16 @@ impl GameState {
     pub fn is_chariot_archer(&self, u: &Unit) -> bool {
         !u.owner.is_barbarian()
             && crate::data::is_chariot_archer_rules(
+                self.setup.rule_experiments.faction_rules_off,
+                self.made_by(u),
+                u.kind,
+            )
+    }
+
+    /// Whether `u` is an Inca Warak'aq (`data::is_warakaq_rules`).
+    pub fn is_warakaq(&self, u: &Unit) -> bool {
+        !u.owner.is_barbarian()
+            && crate::data::is_warakaq_rules(
                 self.setup.rule_experiments.faction_rules_off,
                 self.made_by(u),
                 u.kind,

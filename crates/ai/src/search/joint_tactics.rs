@@ -1244,6 +1244,7 @@ fn squad_restarts(
     theater: &Theater,
     hard_unit_orders: &[Order],
     pinned_units: &BTreeSet<UnitId>,
+    fixed_units: &BTreeSet<UnitId>,
 ) -> Vec<(&'static str, Vec<Order>)> {
     let me = arena_view.me;
     let faction = arena.state.player(me).faction;
@@ -1271,6 +1272,9 @@ fn squad_restarts(
             .iter()
             .zip(hard_unit_orders)
             .map(|(id, hard_o)| {
+                if fixed_units.contains(id) {
+                    return hard_o.clone();
+                }
                 by_id
                     .get(id)
                     .map_or_else(|| hard_o.clone(), |u| f(u, hard_o))
@@ -1486,6 +1490,17 @@ pub(crate) fn choose(
         .filter(|u| u.owner == view.me && pinned_positions.contains(&u.pos))
         .map(|u| u.id)
         .collect();
+    let mut fixed_units: BTreeSet<UnitId> = BTreeSet::new();
+    if view.faction_of(view.me) == legatum_core::Faction::Rome {
+        for o in &scripted {
+            if let Order::FoundCity { unit, .. }
+            | Order::UpgradeUnit { unit, .. }
+            | Order::UpgradeSiege { unit, .. } = o
+            {
+                fixed_units.insert(*unit);
+            }
+        }
+    }
 
     let mut summary_options: Vec<SearchOption> = Vec::new();
     let mut any_changed = false;
@@ -1551,6 +1566,7 @@ pub(crate) fn choose(
             theater,
             &hard_unit_orders,
             &pinned_units,
+            &fixed_units,
         );
         let hard_score = eval_candidate(
             &arena.state,
@@ -1601,6 +1617,9 @@ pub(crate) fn choose(
             .iter()
             .zip(&hard_unit_orders)
             .map(|(&uid, hard_o)| {
+                if fixed_units.contains(&uid) {
+                    return vec![hard_o.clone()];
+                }
                 unit_portfolio(
                     &arena,
                     &arena_view,
@@ -1617,7 +1636,13 @@ pub(crate) fn choose(
         for _pass in 0..2 {
             let mut improved_pass = false;
             for (u_idx, opts) in portfolios.iter().enumerate() {
-                if opts.len() <= 1 || budget < SCREEN_SAMPLES + SEARCH_SAMPLES {
+                if budget < SCREEN_SAMPLES + SEARCH_SAMPLES {
+                    break;
+                }
+                if opts.len() <= 1 {
+                    if fixed_units.contains(&theater.units[u_idx]) {
+                        continue;
+                    }
                     break;
                 }
                 let current_screen = eval_candidate(
@@ -1760,7 +1785,7 @@ pub(crate) fn choose(
                 .iter()
                 .zip(best_orders.iter().zip(&hard_unit_orders))
             {
-                if new_arena_order == orig_arena_order {
+                if fixed_units.contains(uid) || new_arena_order == orig_arena_order {
                     continue;
                 }
                 let real_order = arena.order_out(new_arena_order);
@@ -2076,5 +2101,69 @@ mod tests {
             veteran_value_pct: 0,
         };
         assert_eq!(sym.effective_cost(100, 2), 100);
+    }
+
+    #[test]
+    fn roman_fixed_upgrade_and_found_city_orders_survive_joint_tactics_in_combat_theater() {
+        let mut v = crate::fixture::ViewBuilder::new(20, 14)
+            .faction(legatum_core::Faction::Rome)
+            .city(1, crate::fixture::ME, crate::fixture::off(4, 6), 4)
+            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 4)
+            .unit(
+                1,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 6),
+            )
+            .unit(
+                2,
+                crate::fixture::ME,
+                UnitKind::Spearman,
+                crate::fixture::off(7, 6),
+            )
+            .unit(
+                3,
+                crate::fixture::ME,
+                UnitKind::Archer,
+                crate::fixture::off(6, 7),
+            )
+            .unit(
+                4,
+                crate::fixture::ENEMY,
+                UnitKind::Spearman,
+                crate::fixture::off(8, 6),
+            )
+            .build();
+        v.units[1].level = 1;
+        v.units[3].hp = 35;
+
+        let upgrade_order = Order::UpgradeUnit { unit: UnitId(1) };
+        let found_order = Order::FoundCity { unit: UnitId(2) };
+        let scripted = vec![
+            upgrade_order.clone(),
+            found_order.clone(),
+            Order::SkipUnit { unit: UnitId(3) },
+        ];
+        let brain = ScriptedBrain::with_difficulty(
+            legatum_core::Faction::Rome,
+            7,
+            crate::fixture::ME,
+            AiDifficulty::Hard,
+        );
+        let cfg = SearchConfig::experimental_full();
+        let (out, _ev) = choose(&brain, &cfg, &v, scripted);
+        assert!(
+            out.contains(&upgrade_order),
+            "Roman ranged UpgradeUnit must survive joint_tactics even with a wounded target in range: {out:?}"
+        );
+        assert!(
+            out.contains(&found_order),
+            "Roman veteran FoundCity must survive joint_tactics in an active theater: {out:?}"
+        );
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, Order::RangedAttack { unit, .. } if *unit == UnitId(1))),
+            "fixed UpgradeUnit unit must not also receive a RangedAttack: {out:?}"
+        );
     }
 }
